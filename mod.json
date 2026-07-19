@@ -1,0 +1,8 @@
+{
+  "id": "local.mio-qol",
+  "name": "MIO QoL - Charm Cost and Assist Panel",
+  "main": "mio-qol.dll",
+  "dependencies": [
+    "io.github.mio-modding.mio-modding-api"
+  ]
+}

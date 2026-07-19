@@ -1,0 +1,15 @@
+foreach(required INPUT_DLL INPUT_JSON TEMPLATE OUTPUT)
+    if(NOT DEFINED ${required})
+        message(FATAL_ERROR "Missing required variable: ${required}")
+    endif()
+endforeach()
+
+foreach(input INPUT_DLL INPUT_JSON TEMPLATE)
+    if(NOT EXISTS "${${input}}")
+        message(FATAL_ERROR "Installer input does not exist: ${${input}}")
+    endif()
+endforeach()
+
+file(TO_CMAKE_PATH "${INPUT_DLL}" MOD_DLL_PATH)
+file(TO_CMAKE_PATH "${INPUT_JSON}" MOD_JSON_PATH)
+configure_file("${TEMPLATE}" "${OUTPUT}" @ONLY)

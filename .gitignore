@@ -1,0 +1,7 @@
+/build/
+/dist/
+/.vcpkg-cache/
+/.vcpkg-downloads/
+*.user
+*.suo
+*.VC.db

@@ -1,0 +1,100 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(MioQolMod VERSION 1.3.0 LANGUAGES CXX)
+
+if(WIN32)
+    enable_language(RC)
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static dependencies" FORCE)
+add_subdirectory(third_party/minhook-1.3.4 EXCLUDE_FROM_ALL)
+
+add_library(mio-qol MODULE
+    src/charm_texts.cpp
+    src/game_hooks.cpp
+    src/mod.cpp
+    src/runtime.cpp
+)
+
+target_include_directories(mio-qol PRIVATE src)
+
+target_compile_definitions(mio-qol PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    UNICODE
+    _UNICODE
+)
+
+target_link_libraries(mio-qol PRIVATE
+    minhook
+    user32
+)
+
+if(MSVC)
+    target_compile_options(mio-qol PRIVATE /W4 /permissive- /utf-8 /EHsc)
+    set_property(TARGET mio-qol PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+set_target_properties(mio-qol PROPERTIES
+    PREFIX ""
+    SUFFIX ".dll"
+    OUTPUT_NAME "mio-qol"
+)
+
+if(WIN32)
+    set(INSTALLER_RESOURCE "${CMAKE_CURRENT_BINARY_DIR}/installer_payload.rc")
+    add_custom_command(
+        OUTPUT "${INSTALLER_RESOURCE}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT_DLL=$<TARGET_FILE:mio-qol>"
+            "-DINPUT_JSON=${CMAKE_CURRENT_SOURCE_DIR}/mod.json"
+            "-DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/installer/installer.rc.in"
+            "-DOUTPUT=${INSTALLER_RESOURCE}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/installer/generate_resources.cmake"
+        DEPENDS
+            mio-qol
+            "${CMAKE_CURRENT_SOURCE_DIR}/mod.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/installer/installer.rc.in"
+            "${CMAKE_CURRENT_SOURCE_DIR}/installer/generate_resources.cmake"
+        VERBATIM
+    )
+    set_source_files_properties("${INSTALLER_RESOURCE}" PROPERTIES GENERATED TRUE)
+
+    add_executable(mio-qol-installer WIN32
+        installer/installer.cpp
+        "${INSTALLER_RESOURCE}"
+    )
+    target_include_directories(mio-qol-installer PRIVATE installer)
+    target_compile_definitions(mio-qol-installer PRIVATE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        UNICODE
+        _UNICODE
+        MIO_QOL_VERSION=L"${PROJECT_VERSION}"
+    )
+    target_link_libraries(mio-qol-installer PRIVATE
+        advapi32
+        comctl32
+        ole32
+        shell32
+    )
+    target_link_options(mio-qol-installer PRIVATE
+        "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
+        "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/installer/installer.manifest"
+    )
+    set_property(TARGET mio-qol-installer APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/installer/installer.manifest")
+    if(MSVC)
+        target_compile_options(mio-qol-installer PRIVATE /W4 /permissive- /utf-8 /EHsc)
+        set_property(TARGET mio-qol-installer PROPERTY
+            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+    set_target_properties(mio-qol-installer PROPERTIES
+        OUTPUT_NAME "MIO-QoL-Installer-v${PROJECT_VERSION}"
+    )
+endif()
