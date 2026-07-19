@@ -324,3 +324,267 @@ Mod 拦截 `ImGui::Render()`，在游戏提交当前帧之前：
 - 全局 `game` 对象、`Mio`、`Mio::Loco::Ice`、`Mio::Loco::Fan`、`Combat_system`、`Combat_hit`、`Damage`、`Fighter` 和 `ImGuiViewport` 的关键偏移。
 
 任一项不一致时，15 个 Hook 和 3 个内部补丁都不会启用，避免游戏更新后继续执行旧地址。
+
+## 建议阅读顺序
+
+一个第一次接触本项目、但有一般 C++ 能力的人，可以按下面的顺序阅读：
+
+1. README.md：先了解用户能看到的功能、按键和安装方式。
+2. 本文：建立整体架构、生命周期、ABI 和安全边界。
+3. src/mod.cpp：入口很短，可确认 Loader 怎样把控制权交给 Mod。
+4. src/runtime.h 和 runtime.cpp：理解所有开关、默认值、INI 格式和语言选择。
+5. src/game_hooks.cpp 的类型定义、常量和 Install：先理解游戏侧 ABI 与验证，再看各个 Hook。
+6. src/game_hooks.cpp 的 HookTrinketSlotCost 到 HookPushCombatHit：逐项对应本文功能章节。
+7. src/charm_texts.cpp：查看 42 条文本怎样以静态生命周期返回给游戏。
+8. installer/installer.cpp：查看游戏发现、在线依赖修复、资源写入、备份与卸载。
+9. CMakeLists.txt 和 scripts：最后理解可复现构建、打包和私有目标。
+
+game_hooks.cpp 较长，但结构是有意集中设计：游戏结构、函数签名、RVA、签名、全局原函数指针和 Hook 安装必须同步审查。把这些内容分散到多个翻译单元会使一次游戏版本适配更容易漏改。
+
+## 核心运行状态和配置键
+
+Runtime 中的状态全部是进程内原子变量。LoadSettings 在 Hook 安装前读取，按键变化后 SaveSettings 立即写回。
+
+| 运行变量 | INI 键 | 默认值 | 控制方式 | 说明 |
+|---|---|---:|---|---|
+| reducedCharmCost | reduced_charm_cost | 1 | Ctrl+0 | 护符槽位除以 5；不显示在面板 |
+| noHit | no_hit | 0 | 1 | 普通和平台受伤入口直接返回 |
+| zeroDamage | zero_damage | 0 | 2 | 普通战斗 Damage_info 副本归零 |
+| infiniteDoubleJump | infinite_double_jump | 0 | 3 | 空中次数为 0 时补回 1 |
+| zeroEnergyCost | zero_energy_cost | 0 | 4 | 发夹、滑翔、贴墙消费归零 |
+| outgoingDamageMultiplierIndex | outgoing_damage_multiplier_index | 1 | 5 | 0..5 对应 0.5、1、1.5、2、3、5 倍 |
+| ignoreWind | ignore_wind | 0 | 6 | 风力字节门控和 Fan 状态清理 |
+| ignoreIce | ignore_ice | 0 | 7 | 两个冰面掩码和 Ice 状态清理 |
+| moneyMultiplierIndex | money_multiplier_index | 0 | 8 | 0..6 对应 1、2、3、5、10、20、50 倍 |
+| overlayVisible | overlay_visible | 1 | 0 | 右上角面板显示状态 |
+| uiLanguage | ui/language | auto | 安装器 | auto、zh-CN 或 en-US |
+
+数字键 9 没有持久状态。它使用当前按住时间、是否已经触发和进度三个瞬时变量；松开、失焦或完成触发都会重置。
+
+设置写入采用 Win32 Profile API。写文件失败不会改变当前进程已经切换的功能，但下次启动会回到磁盘中的旧值。倍率索引越界时，伤害倍率回到索引 1，金钱倍率回到索引 0。
+
+## 游戏 ABI 和关键结构
+
+本项目没有包含游戏官方头文件，而是只声明实际需要读取或复制的最小前缀结构。所有结构都在 x64 MSVC ABI 下工作。
+
+| 类型 | 已验证大小或偏移 | 用途 |
+|---|---|---|
+| Vec3 | 12 字节 | 受击方向、掉落位置和速度参数 |
+| GameString | 16 字节 | 指针、长度和静态标志 |
+| DamageInfo | 32 字节 | 玩家受到伤害的只读输入副本 |
+| Damage | 16 字节；modifier 位于 0x08 | 玩家造成伤害倍率 |
+| CombatHit | 0x70 字节；damage 位于 0x38 | 战斗命中整体复制 |
+| CombatHitArray | 16 字节 | 确认目标是全局主命中队列 |
+| FighterPrefix | root 位于 0x08，node 位于 0x10 | 追踪真实伤害来源 |
+| ImGuiViewportPrefix | WorkPos 0x18，WorkSize 0x20，DpiScale 0x28 | 面板定位与缩放 |
+| ImFontAtlasPrefix | fonts 位于 0x48 | 查找或注入中文字体 |
+| ImGuiIOPrefix | fonts 位于 0xA0 | 取得当前字体图集 |
+
+Modding API 返回后还会逐项核对以下运行偏移：
+
+| 所属结构 | 字段 | 期望偏移 |
+|---|---|---:|
+| Mio | jump | 0xB9C |
+| Mio::Jump | remaining | 0x00 |
+| Mio | loco | 0x8B8 |
+| Mio::Loco | falling | 0x10 |
+| Mio::Loco | ground_flags | 0x3C |
+| Mio::Loco | ice | 0x104 |
+| Mio::Loco::Ice | on_ice | 0x00 |
+| Mio::Loco::Ice | air_control_loss | 0x04 |
+| Mio::Loco | fan | 0x10C |
+| Mio::Loco::Fan | active | 0x00 |
+| Mio::Loco::Fan | friction | 0x14 |
+| Tracked<bool> | _value | 0x08 |
+| Mio | charge | 0x21D58 |
+| Mio::Charge | charge | 0x00 |
+| Mio::Charge | was_stolen | 0x08 |
+| Mio::Charge | steal_this_frame | 0x09 |
+| Game | mio | 0x60 |
+| Game | combat | 0x24EA0 |
+| Mio | node | 0x2F8 |
+| Combat_system | hits | 0x38 |
+| Combat_hit | victim_node | 0x08 |
+
+全局 game 的静态变量 RVA 必须是 0x10EFBF0。代码先取得全局对象，再派生 Mio、Combat_system 和主 CombatHitArray；任何一级为空或偏移不匹配都会终止安装。
+
+DamageInfo 标志中，Harmless 是 0x02，Finisher 是 0x10。伤害归零会设置前者并清除后者，而不是凭空新增游戏不认识的标志。
+
+## 地址解析和 Hook 清单
+
+安装阶段从 mio-modding-api.dll 取得三个导出：
+
+- GetMethodOffset：由完整反编译签名取得方法 RVA。
+- GetStaticVariableOffset：取得全局 game RVA。
+- GetVariableOffset：取得结构字段偏移。
+
+源码中的完整签名字符串必须和当前 API 数据库完全一致。得到 RVA 后仍会要求它等于本版本记录的值，并比较入口前 16 字节。因此 API 数据库被换成别的版本时，不会仅因为名字相同就通过。
+
+15 个 Hook 的当前入口如下：
+
+| Hook 目标 | RVA |
+|---|---:|
+| trinket_slot_cost | 0x62D840 |
+| Loca::try_translate | 0x5B7470 |
+| Loca::translate | 0x5B7510 |
+| mio_take_damage | 0x9FA580 |
+| mio_take_platform_damage 完整重载 | 0x9FBFB0 |
+| update_jump | 0x9D02E0 |
+| update_charge | 0x9CF300 |
+| update_hook | 0x9DCC00 |
+| update_spider | 0x9D9BC0 |
+| mio_movement | 0x9EA150 |
+| Loot::spawn | 0x5E7270 |
+| Fx_system::spawn_death_coins_fx | 0xAFC780 |
+| Array<Combat_hit>::push | 0x351970 |
+| ImFontAtlas::Build | 0x498DD0 |
+| ImGui::Render | 0x442C60 |
+
+辅助调用目标包括两参数平台恢复、Fighter 查询、真实攻击者追踪、节点祖先判断、ImGui 绘图与字体函数。它们也全部接受 RVA 和 16 字节签名验证，只是不交给 MinHook。
+
+风力补丁字节位于 0x9EC164，原值 0x00，启用值 0x01。冰面补丁字节位于 0x9ECE70 和 0x9ECE8B，原值均为 0x04，启用值均为 0x00。开关关闭时恢复原值。SetExecutableByte 同时接受原值和当前目标值，若发现第三方组件写入了其他值，会拒绝覆盖。
+
+## 对象所有权和线程边界
+
+- ModInit 由 Loader 线程调用，但复杂初始化在新线程执行。
+- 功能 Hook 在游戏自己的调用线程中执行，不创建每帧工作线程。
+- g_allowForcedPlatformDamage 是 thread_local，确保长按 9 的一次放行不会影响其他线程的伤害判定。
+- g_lootSpawnDepth 是 thread_local，确保只有同一线程、同一 Loot::spawn 调用链中的液滴数量被放大。
+- DamageInfo 和 CombatHit 都先完整复制，再改副本并调用原函数；不修改调用者持有的只读对象。
+- 护符替换字符串是 DLL 静态存储期对象，GameString 的静态标志告诉游戏不要释放其指针。
+- 中文字体对象由游戏 ImFontAtlas 持有；Mod 只缓存指针和对应图集，不自行释放。
+- 当前 Loader 模式下 DLL 在游戏进程生命周期内常驻。项目没有支持热卸载的 Unhook 入口；不要在游戏运行中手动卸载 DLL。
+
+## 安装器运行环境清单
+
+公开安装器固定校验以下文件。大小和哈希同时匹配才认为依赖可直接使用。
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| winhttp.dll | 374784 | 27ADA8E5EAB7F54695CECF116202E1E628778CE20700D2153090EBC303540913 |
+| mio-modding-api.dll | 1157632 | 14FDF63C245D72CBF4C0CDA8F544ED289978E6A6E84CBB901DD76701FCE1CF68 |
+| mod.json | 150 | 2AB875FE14564800F044CE8E3AF4DF9B200D62AA9118303E04335DDE39486C77 |
+| methods.json | 7558136 | 4186C1007EB3C6C5EE5D8F98CEFAEDBBC650D2B54F734D4F5DC06DC72A224826 |
+| structs.json | 5282508 | 4B9AFE9B03FB778993F18B98B99C4CFCDB02DFCF51779C2B43C840C297EC2256 |
+| variables.json | 159407 | B3B40092551C8560BB0F4B96E92558B25CAF914BAE4993B174DD25D7F7CC2574 |
+
+官方下载包本身也固定校验：
+
+| Release 资产 | 字节数 | SHA-256 |
+|---|---:|---|
+| Loader 1.0.2 winhttp.dll | 374784 | 27ADA8E5EAB7F54695CECF116202E1E628778CE20700D2153090EBC303540913 |
+| API 0.1.1 mio-modding-api.zip | 2152741 | D58085D1854F357CB0F550A9AAE820F0416B919AE06D4C782F2354FC1E0E8517 |
+
+WinHTTP 首选当前用户的显式系统代理，否则使用 Windows 自动代理模式。GitHub Release 跳转由 WinHTTP 自动跟随。下载和解压都发生在随机临时目录；API 使用 Windows 自带 tar.exe，并通过 CREATE_NO_WINDOW 隐藏子进程。成功或失败后都会尝试清理临时目录。
+
+## 从总存档恢复项目
+
+总存档是唯一需要长期保留的文件，解压后会得到完整 mio-qol-mod 目录。恢复步骤：
+
+1. 先用同名 .sha256.txt 中的值校验总 ZIP。
+2. 完整解压，必须保留隐藏的 .git 目录。
+3. 在仓库根目录运行 git status 和 git log --oneline --decorate。
+4. v1.3.1 标签应指向发布提交 7f365ba；后续仅文档提交可能位于 main 更前方。
+5. 检查 docs/TECHNICAL.md、docs/CHARMS.md 和 docs/CHARM_TEXT_REVIEW.md。
+6. 若只想安装，运行 private-release 中的私有完全离线 EXE。
+7. 若要重新编译，安装 Visual Studio C++ Build Tools 后执行 scripts/build.ps1。
+
+总存档包含：
+
+- 完整 Git 对象库、分支和标签；
+- 本项目源码、MIT 许可证和第三方许可证；
+- MinHook 1.3.4 的 vendored 源码；
+- 三份 Markdown 文档；
+- dist 中的公开安装器、DLL、清单、Release ZIP 和哈希；
+- private-release 中的离线安装器、运行环境快照和哈希；
+- 构建与版本验证脚本。
+
+总存档有意不包含 build 和下载缓存，因为它们可由源码重建；private-release 的运行文件则不可省略，因为它们是离线恢复所需材料。
+
+## 重新构建环境
+
+最低实际需求：
+
+- Windows x64；
+- Visual Studio Build Tools，包含最新 x64/x86 MSVC 生成工具；
+- Windows 10 或 Windows 11 SDK；
+- 用于 Windows 的 C++ CMake 工具和 Ninja。
+
+不需要另外安装 vcpkg 或 MinHook，MinHook 已位于 third_party。build.ps1 会通过 vswhere 找到最新 Visual Studio，调用 VsDevCmd 设置 x64 环境，并使用 VS 自带 CMake 与 Ninja。Release 目标使用 C++20、静态 MSVC 运行库、Unicode 和 UTF-8 源码选项。
+
+构建后先运行 scripts/verify-game.ps1。只有当前 mio.exe 哈希、PE 和全部签名通过，才应进入游戏测试。package.ps1 会重新构建、复制公开产物并生成 SHA256SUMS。
+
+私有离线目标需要 private-release/runtime 保持原布局。CMake 会在配置阶段检查 6 个文件是否都存在，再把它们作为 RCDATA 编入专用 EXE。
+
+## 适配未来游戏版本
+
+游戏更新后不要先删除旧签名或降低验证强度。建议流程：
+
+1. 备份新旧 mio.exe、API JSON 和一份可测试存档。
+2. 计算新 mio.exe SHA-256、PE 时间戳和 SizeOfImage。
+3. 使用匹配新游戏版本的 MIO Modding API 数据库。
+4. 逐个确认 game_hooks.cpp 中完整方法签名是否仍能被 GetMethodOffset 找到。
+5. 反汇编每个旧目标，确认函数语义、参数 ABI 和返回值没有变化，再记录新 RVA 和前 16 字节。
+6. 重新确认所有成员偏移；不要只根据字段名假定结构布局稳定。
+7. 单独分析风力门控和两条冰面掩码。它们是函数内部字节，不由 API 命名，最容易随编译器优化变化。
+8. 更新 scripts/verify-game.ps1，使离线验证和运行时验证使用同一组新常量。
+9. 先只启用 Hook 安装和日志，再逐项测试 0 到 9、Ctrl+0、42 条护符文本和中文字体。
+10. 完成公开/私有安装器测试后提升补丁版本，更新文档、提交、标签和 Release。
+
+如果新版本把某个统一入口拆成多个入口，应增加明确的多点 Hook，不要用宽泛内存扫描匹配第一处相似指令。若函数签名或结构语义不能确认，应保持该功能禁用。
+
+## 发布前测试矩阵
+
+每次修改至少完成以下检查：
+
+| 类别 | 检查 |
+|---|---|
+| 源码 | Release 编译无项目代码警告，git diff --check 通过 |
+| 游戏版本 | verify-game.ps1 全部目标 PASS |
+| 启动 | Loader、API、Mod 正常加载，控制台被隐藏，日志无 Hook 错误 |
+| 面板 | 中英文、24 px 中文字体、右上角定位、主键盘和小键盘数字键 |
+| 护符 | Ctrl+0 开关、菜单显示、合法性和总消耗一致；42 条说明逐项抽查 |
+| 防护 | 取消受伤、伤害归零、平台伤害优先级、长按 9 放行 |
+| 移动 | 二段跳、发夹、滑翔、贴墙、落地回充、敌人抽能、风和冰 |
+| 战斗 | 六档玩家伤害倍率，确认敌人对玩家伤害未被放大 |
+| 经济 | 七档掉落倍率，确认商店消费和死亡损失不变 |
+| 配置 | 退出重开后所有开关、倍率、面板和语言恢复 |
+| 安装器 | 无依赖假目录在线安装、已有依赖更新、错误哈希修复、卸载保留设置 |
+| 私有包 | 离线安装器在无网络环境安装完整运行环境 |
+| 存档 | Release ZIP 和总存档解压成功，内部 SHA 清单与 git fsck 通过 |
+
+## 常见故障定位
+
+### 启动时出现控制台
+
+Loader 早于 Mod 执行，窗口可能短暂出现。若一直存在，先确认 mio-qol.dll 是否真正加载；Mod 没有加载时不可能隐藏 Loader 控制台。
+
+### 面板不出现或所有功能无效
+
+查看 Loader 控制台日志或调试输出。最常见原因是 API 未加载、游戏 PE 不匹配、方法 RVA 不匹配、结构偏移不匹配或入口签名变化。不要绕过这些检查。
+
+### 安装器下载失败
+
+确认能访问 GitHub，检查系统 HTTP 代理，并确认系统时间和 TLS 正常。安装器不会在哈希失败时继续安装。Windows 缺少 System32/tar.exe 时也会明确报错。
+
+### 中文出现方框
+
+检查 Windows 字体目录是否至少存在 Noto Sans SC、微软雅黑、等线、黑体或宋体之一。Mod 只读取系统字体，不随包携带字体。若字体图集已经由其他组件构建，需确认 ImFontAtlas::Build Hook 是否在首次构建前安装。
+
+### 护符文本没有替换
+
+只替换 ITEM_DESCRIPTION_TRINKET 命名空间下审核清单中的 42 个精确键。游戏语言设置不单独决定替换语言，实际语言取 settings.ini 的 ui/language。检查键名、配置和两个 Loca Hook 是否都已安装。
+
+### 风或冰再次失效
+
+先用 verify-game.ps1 检查三个内部字节。函数入口仍相同不代表内部优化布局不变；若字节变化，必须重新反汇编确认门控含义。
+
+### 想彻底卸载
+
+安装器的一键卸载只删除本 Mod，故意保留 Loader/API、settings.ini 和备份。若要恢复到完全未安装状态，应在游戏关闭后手动处理这些保留项，并先备份设置；不要在游戏运行时删除 DLL。
+
+## 许可证和长期保存说明
+
+本项目源码使用 MIT License。MinHook 按其 BSD 2-Clause 许可证保留在 third_party，并在 THIRD_PARTY_NOTICES.md 记录。MIO Mod Loader 仓库没有明确许可证，因此公开仓库和公开 Release 不复制其二进制；公开安装器只从上游官方 Release 按固定哈希取得。私有总存档中的完整离线运行环境仅作为作者个人恢复材料。
+
+几年后如果上游仓库消失，私有离线安装器和 runtime 快照仍可恢复当前已验证环境；如果游戏版本变化，则必须按照上面的版本适配流程重新验证，不能把旧地址直接用于新 mio.exe。
