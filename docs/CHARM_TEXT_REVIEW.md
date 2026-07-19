@@ -95,7 +95,7 @@
 - 原始简中：按 `<icon><Btn_parry></icon>` 闪避攻击的时机延长。
 - 建议简中：按 `<icon><Btn_parry></icon>` 闪避攻击的时机从 20 帧增加到 28 帧；与「非完美聚焦」同装时为 18 帧，以 1 秒 60 帧为基准。
 - Original English: Dodging attacks with `<icon><Btn_parry></icon>` has an increased timing.
-- Proposed English: The window for dodging attacks with `<icon><Btn_parry></icon>` increases from 20 to 28 frames. With Imperfect Focus, it is 18 frames, based on 60 frames per second.
+- Proposed English: The timing for dodging attacks with `<icon><Btn_parry></icon>` increases from 20 to 28 frames. With Imperfect Focus, it is 18 frames, based on 60 frames per second.
 
 ### 14. BIG_ENERGY_DRAIN — 能量榨取 / Energy Leecher
 
