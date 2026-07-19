@@ -38,6 +38,7 @@ struct Texts {
     const wchar_t* ready;
     const wchar_t* installed;
     const wchar_t* running;
+    const wchar_t* bundledReady;
     const wchar_t* description;
 };
 
@@ -48,7 +49,13 @@ constexpr Texts kZh{
     L"缺少 MIO Mod Loader 或 Modding API。",
     L"已找到游戏和运行依赖，可以安装。", L"已安装；可以更新或卸载。",
     L"请先退出 MIO，再安装或卸载。",
+#ifdef MIO_QOL_BUNDLE_RUNTIME
+    L"已找到游戏，可以安装或更新。",
+    L"完整版本安装器"};
+#else
+    L"",
     L"安装器内嵌本 Mod，不联网。上游 Loader/API 不随包分发；安装前只检测它们是否存在。卸载会保留用户设置和备份。"};
+#endif
 
 constexpr Texts kEn{
     L"MIO QoL Mod Installer", L"MIO QoL Mod 1.3.0", L"Language",
@@ -58,13 +65,20 @@ constexpr Texts kEn{
     L"The game and runtime dependencies were found. Ready to install.",
     L"Installed. You can update or uninstall the Mod.",
     L"Close MIO before installing or uninstalling.",
+#ifdef MIO_QOL_BUNDLE_RUNTIME
+    L"The game was found. Ready to install or update.",
+    L"Full installer"};
+#else
+    L"",
     L"This offline installer embeds only this Mod. Upstream Loader/API files are not redistributed; their presence is checked. Uninstalling preserves settings and backups."};
+#endif
 
 HINSTANCE g_instance{};
 HWND g_window{}, g_heading{}, g_languageLabel{}, g_languageCombo{};
 HWND g_pathLabel{}, g_pathEdit{}, g_browse{}, g_status{}, g_description{};
 HWND g_install{}, g_uninstall{};
 HFONT g_font{}, g_headingFont{};
+UINT g_dpi{96};
 Language g_language{Language::Automatic};
 bool g_updating{}, g_statusError{};
 
@@ -75,6 +89,19 @@ bool UseChinese() {
 }
 
 const Texts& T() { return UseChinese() ? kZh : kEn; }
+
+int Scale(int value) {
+    return MulDiv(value, static_cast<int>(g_dpi), 96);
+}
+
+UINT SystemDpi() {
+    const HDC screen = GetDC(nullptr);
+    const UINT dpi = screen
+        ? static_cast<UINT>(GetDeviceCaps(screen, LOGPIXELSY))
+        : 96U;
+    if (screen) ReleaseDC(nullptr, screen);
+    return dpi ? dpi : 96U;
+}
 
 std::wstring ErrorText(DWORD code) {
     wchar_t* message{};
@@ -250,7 +277,11 @@ void RefreshStatus() {
     const fs::path game(ControlText(g_pathEdit));
     if (MioRunning()) SetStatus(T().running, true);
     else if (!IsGame(game)) SetStatus(T().invalid, true);
+#ifdef MIO_QOL_BUNDLE_RUNTIME
+    else if (!Missing(game).empty()) SetStatus(T().bundledReady, false);
+#else
     else if (!Missing(game).empty()) SetStatus(T().missing, true);
+#endif
     else if (Installed(game)) SetStatus(T().installed, false);
     else SetStatus(T().ready, false);
 }
@@ -335,6 +366,67 @@ bool WriteResource(int id, const fs::path& output, std::wstring& error) {
     return okay;
 }
 
+#ifdef MIO_QOL_BUNDLE_RUNTIME
+struct BundledFile {
+    int resourceId;
+    fs::path target;
+};
+
+bool InstallBundledRuntime(const fs::path& game, std::wstring& error) {
+    const fs::path api = game / L"mods" / L"mio-modding-api";
+    const std::array<BundledFile, 6> files{{
+        {IDR_RUNTIME_LOADER, game / L"winhttp.dll"},
+        {IDR_API_DLL, api / L"mio-modding-api.dll"},
+        {IDR_API_MOD_JSON, api / L"mod.json"},
+        {IDR_API_METHODS_JSON, api / L"methods.json"},
+        {IDR_API_STRUCTS_JSON, api / L"structs.json"},
+        {IDR_API_VARIABLES_JSON, api / L"variables.json"},
+    }};
+
+    std::error_code directoryError;
+    fs::create_directories(api, directoryError);
+    if (directoryError) {
+        error = Utf8(directoryError.message());
+        return false;
+    }
+
+    const std::wstring suffix =
+        L".tmp." + std::to_wstring(GetCurrentProcessId());
+    std::vector<fs::path> temporary;
+    temporary.reserve(files.size());
+    for (const auto& file : files) {
+        fs::path temp = file.target.wstring() + suffix;
+        if (!WriteResource(file.resourceId, temp, error)) {
+            for (const auto& pending : temporary) DeleteFileW(pending.c_str());
+            return false;
+        }
+        temporary.push_back(temp);
+    }
+
+    for (std::size_t index = 0; index < files.size(); ++index) {
+        std::error_code existsError;
+        if (fs::is_regular_file(files[index].target, existsError)) {
+            const fs::path backup =
+                files[index].target.wstring() + L".pre-personal-installer.bak";
+            if (!CopyFileW(files[index].target.c_str(), backup.c_str(), FALSE)) {
+                error = ErrorText(GetLastError());
+                for (const auto& pending : temporary)
+                    DeleteFileW(pending.c_str());
+                return false;
+            }
+        }
+        if (!MoveFileExW(temporary[index].c_str(), files[index].target.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            error = ErrorText(GetLastError());
+            for (std::size_t pending = index; pending < temporary.size(); ++pending)
+                DeleteFileW(temporary[pending].c_str());
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 void Message(const std::wstring& value, bool error) {
     MessageBoxW(g_window, value.c_str(), T().title,
                 MB_OK | (error ? MB_ICONERROR : MB_ICONINFORMATION));
@@ -364,6 +456,14 @@ const wchar_t* LanguageValue() {
 void InstallMod() {
     fs::path game;
     if (!Validate(game)) return;
+    std::wstring error;
+#ifdef MIO_QOL_BUNDLE_RUNTIME
+    if (!InstallBundledRuntime(game, error)) {
+        Message(error, true);
+        RefreshStatus();
+        return;
+    }
+#else
     const auto missing = Missing(game);
     if (!missing.empty()) {
         std::wstring value = UseChinese()
@@ -373,6 +473,7 @@ void InstallMod() {
         Message(value, true);
         return;
     }
+#endif
     const fs::path directory = game / L"mods" / L"mio-qol";
     std::error_code directoryError;
     fs::create_directories(directory, directoryError);
@@ -385,7 +486,6 @@ void InstallMod() {
     const std::wstring suffix = L".tmp." + std::to_wstring(GetCurrentProcessId());
     const fs::path dllTemp = dll.wstring() + suffix;
     const fs::path jsonTemp = json.wstring() + suffix;
-    std::wstring error;
     if (!WriteResource(IDR_MOD_DLL, dllTemp, error) ||
         !WriteResource(IDR_MOD_JSON, jsonTemp, error)) {
         DeleteFileW(dllTemp.c_str());
@@ -421,10 +521,17 @@ void InstallMod() {
                     : L"The Mod was installed, but its language setting could not be saved.",
                 true);
     } else {
+#ifdef MIO_QOL_BUNDLE_RUNTIME
+        Message(UseChinese()
+                    ? L"完整版本安装成功。"
+                    : L"Full version installed successfully.",
+                false);
+#else
         Message(UseChinese()
                     ? L"MIO QoL Mod 1.3.0 安装成功。\n\n面板和护符说明会使用当前语言设置。"
                     : L"MIO QoL Mod 1.3.0 was installed.\n\nThe panel and charm descriptions use the selected language setting.",
                 false);
+#endif
     }
     RefreshStatus();
 }
@@ -453,7 +560,8 @@ void UninstallMod() {
 HWND Control(const wchar_t* className, DWORD style, int x, int y, int width,
              int height, int id) {
     HWND control = CreateWindowExW(
-        0, className, L"", WS_CHILD | WS_VISIBLE | style, x, y, width, height,
+        0, className, L"", WS_CHILD | WS_VISIBLE | style,
+        Scale(x), Scale(y), Scale(width), Scale(height),
         g_window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_instance,
         nullptr);
     if (control)
@@ -461,36 +569,75 @@ HWND Control(const wchar_t* className, DWORD style, int x, int y, int width,
     return control;
 }
 
+void RecreateFonts() {
+    HFONT newFont = CreateFontW(
+        -MulDiv(9, static_cast<int>(g_dpi), 72), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+        L"Microsoft YaHei UI");
+    HFONT newHeadingFont = CreateFontW(
+        -MulDiv(16, static_cast<int>(g_dpi), 72), 0, 0, 0, FW_SEMIBOLD,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS,
+        L"Microsoft YaHei UI");
+    if (!newFont || !newHeadingFont) {
+        if (newFont) DeleteObject(newFont);
+        if (newHeadingFont) DeleteObject(newHeadingFont);
+        return;
+    }
+
+    const HFONT oldFont = g_font;
+    const HFONT oldHeadingFont = g_headingFont;
+    g_font = newFont;
+    g_headingFont = newHeadingFont;
+    const std::array<HWND, 10> controls{
+        g_languageLabel, g_languageCombo, g_pathLabel, g_pathEdit, g_browse,
+        g_status, g_description, g_install, g_uninstall, g_window};
+    for (const HWND control : controls) {
+        if (control)
+            SendMessageW(control, WM_SETFONT,
+                         reinterpret_cast<WPARAM>(g_font), TRUE);
+    }
+    if (g_heading)
+        SendMessageW(g_heading, WM_SETFONT,
+                     reinterpret_cast<WPARAM>(g_headingFont), TRUE);
+    if (oldFont) DeleteObject(oldFont);
+    if (oldHeadingFont) DeleteObject(oldHeadingFont);
+}
+
+void LayoutControls() {
+    if (g_heading) MoveWindow(g_heading, Scale(24), Scale(18), Scale(300), Scale(32), TRUE);
+    if (g_languageLabel) MoveWindow(g_languageLabel, Scale(340), Scale(21), Scale(90), Scale(26), TRUE);
+    if (g_languageCombo) MoveWindow(g_languageCombo, Scale(440), Scale(17), Scale(165), Scale(200), TRUE);
+    if (g_pathLabel) MoveWindow(g_pathLabel, Scale(24), Scale(61), Scale(560), Scale(22), TRUE);
+    if (g_pathEdit) MoveWindow(g_pathEdit, Scale(24), Scale(85), Scale(465), Scale(30), TRUE);
+    if (g_browse) MoveWindow(g_browse, Scale(499), Scale(84), Scale(106), Scale(32), TRUE);
+    if (g_status) MoveWindow(g_status, Scale(24), Scale(126), Scale(581), Scale(30), TRUE);
+    if (g_description) MoveWindow(g_description, Scale(24), Scale(164), Scale(581), Scale(48), TRUE);
+    if (g_install) MoveWindow(g_install, Scale(309), Scale(229), Scale(166), Scale(38), TRUE);
+    if (g_uninstall) MoveWindow(g_uninstall, Scale(485), Scale(229), Scale(120), Scale(38), TRUE);
+}
+
 void CreateControls() {
-    const HDC screen = GetDC(nullptr);
-    const int dpi = screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96;
-    if (screen) ReleaseDC(nullptr, screen);
-    g_font = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE,
-                         FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                         DEFAULT_PITCH, L"Segoe UI");
-    g_headingFont = CreateFontW(-MulDiv(17, dpi, 72), 0, 0, 0, FW_SEMIBOLD,
-                                FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-    g_heading = Control(L"STATIC", SS_LEFT, 24, 22, 300, 34, 0);
+    RecreateFonts();
+    g_heading = Control(L"STATIC", SS_LEFT, 24, 18, 300, 32, 0);
     SendMessageW(g_heading, WM_SETFONT,
                  reinterpret_cast<WPARAM>(g_headingFont), TRUE);
-    g_languageLabel = Control(L"STATIC", SS_RIGHT, 340, 25, 90, 26, 0);
+    g_languageLabel = Control(L"STATIC", SS_RIGHT, 340, 21, 90, 26, 0);
     g_languageCombo = Control(WC_COMBOBOXW,
-        CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 440, 21, 165, 200,
+        CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 440, 17, 165, 200,
         kLanguage);
-    g_pathLabel = Control(L"STATIC", SS_LEFT, 24, 73, 560, 24, 0);
+    g_pathLabel = Control(L"STATIC", SS_LEFT, 24, 61, 560, 22, 0);
     g_pathEdit = Control(L"EDIT", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP,
-                         24, 99, 465, 30, kPath);
+                         24, 85, 465, 30, kPath);
     g_browse = Control(L"BUTTON", BS_PUSHBUTTON | WS_TABSTOP,
-                       499, 98, 106, 32, kBrowse);
-    g_status = Control(L"STATIC", SS_LEFT, 24, 143, 581, 42, 0);
-    g_description = Control(L"STATIC", SS_LEFT, 24, 190, 581, 66, 0);
+                       499, 84, 106, 32, kBrowse);
+    g_status = Control(L"STATIC", SS_LEFT, 24, 126, 581, 30, 0);
+    g_description = Control(L"STATIC", SS_LEFT, 24, 164, 581, 48, 0);
     g_install = Control(L"BUTTON", BS_DEFPUSHBUTTON | WS_TABSTOP,
-                        309, 278, 166, 38, kInstall);
+                        309, 229, 166, 38, kInstall);
     g_uninstall = Control(L"BUTTON", BS_PUSHBUTTON | WS_TABSTOP,
-                          485, 278, 120, 38, kUninstall);
+                          485, 229, 120, 38, kUninstall);
     const fs::path detected = DetectGame();
     if (!detected.empty()) SetWindowTextW(g_pathEdit, detected.c_str());
     UpdateLanguage();
@@ -501,8 +648,20 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam,
     switch (message) {
     case WM_CREATE:
         g_window = window;
+        g_dpi = GetDpiForWindow(window);
         CreateControls();
         return 0;
+    case WM_DPICHANGED: {
+        g_dpi = HIWORD(wParam);
+        const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+        SetWindowPos(window, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left,
+                     suggested->bottom - suggested->top,
+                     SWP_NOACTIVATE | SWP_NOZORDER);
+        RecreateFonts();
+        LayoutControls();
+        return 0;
+    }
     case WM_COMMAND: {
         const int id = LOWORD(wParam);
         const int notification = HIWORD(wParam);
@@ -557,6 +716,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam,
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     g_instance = instance;
+    g_dpi = SystemDpi();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     InitCommonControls();
     WNDCLASSEXW type{};
@@ -573,10 +733,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         CoUninitialize();
         return 1;
     }
-    RECT area{0, 0, 630, 346};
+    RECT area{0, 0, Scale(630), Scale(291)};
     const DWORD style =
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    AdjustWindowRectEx(&area, style, FALSE, 0);
+    if (!AdjustWindowRectExForDpi(&area, style, FALSE, 0, g_dpi))
+        AdjustWindowRectEx(&area, style, FALSE, 0);
     HWND window = CreateWindowExW(
         0, kWindowClass, L"MIO QoL Mod Installer", style, CW_USEDEFAULT,
         CW_USEDEFAULT, area.right - area.left, area.bottom - area.top, nullptr,

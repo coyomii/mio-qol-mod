@@ -754,8 +754,8 @@ void DrawPanel() {
     const char* const enabledLabel = useChinese ? "开" : "ON";
     const char* const disabledLabel = useChinese ? "关" : "OFF";
     addLine(14.0F, titleColor,
-            useChinese ? "MIO QoL Mod  |  0：隐藏/显示面板"
-                       : "MIO QoL Mod  |  0: hide/show panel");
+            useChinese ? "MIO QoL Mod by fiufa  |  0：隐藏/显示面板"
+                       : "MIO QoL Mod by fiufa  |  0: hide/show panel");
 
     const bool noHit = Runtime::noHit.load(std::memory_order_relaxed);
     const bool zeroDamage =

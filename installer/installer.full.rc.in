@@ -1,0 +1,51 @@
+#include <windows.h>
+#include "resource.h"
+
+// Mod DLL SHA-256: @INPUT_DLL_SHA256@
+// Mod JSON SHA-256: @INPUT_JSON_SHA256@
+// Loader SHA-256: @INPUT_LOADER_SHA256@
+// API DLL SHA-256: @INPUT_API_DLL_SHA256@
+// API JSON SHA-256: @INPUT_API_JSON_SHA256@
+// methods.json SHA-256: @INPUT_METHODS_SHA256@
+// structs.json SHA-256: @INPUT_STRUCTS_SHA256@
+// variables.json SHA-256: @INPUT_VARIABLES_SHA256@
+IDR_MOD_DLL RCDATA "@INPUT_DLL_PATH@"
+IDR_MOD_JSON RCDATA "@INPUT_JSON_PATH@"
+IDR_RUNTIME_LOADER RCDATA "@INPUT_LOADER_PATH@"
+IDR_API_DLL RCDATA "@INPUT_API_DLL_PATH@"
+IDR_API_MOD_JSON RCDATA "@INPUT_API_JSON_PATH@"
+IDR_API_METHODS_JSON RCDATA "@INPUT_METHODS_PATH@"
+IDR_API_STRUCTS_JSON RCDATA "@INPUT_STRUCTS_PATH@"
+IDR_API_VARIABLES_JSON RCDATA "@INPUT_VARIABLES_PATH@"
+
+1 VERSIONINFO
+ FILEVERSION 1,3,0,0
+ PRODUCTVERSION 1,3,0,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "MIO QoL Mod contributors\0"
+            VALUE "FileDescription", "MIO QoL Mod personal full installer\0"
+            VALUE "FileVersion", "1.3.0\0"
+            VALUE "InternalName", "mio-qol-personal-installer\0"
+            VALUE "OriginalFilename", "MIO-QoL-Personal-Full-Installer-v1.3.0.exe\0"
+            VALUE "ProductName", "MIO QoL Mod Personal Full Installer\0"
+            VALUE "ProductVersion", "1.3.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
