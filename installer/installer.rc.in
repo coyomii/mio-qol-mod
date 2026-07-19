@@ -1,6 +1,8 @@
 #include <windows.h>
 #include "resource.h"
 
+// Embedded DLL SHA-256: @MOD_DLL_SHA256@
+// Embedded JSON SHA-256: @MOD_JSON_SHA256@
 IDR_MOD_DLL RCDATA "@MOD_DLL_PATH@"
 IDR_MOD_JSON RCDATA "@MOD_JSON_PATH@"
 

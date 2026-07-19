@@ -16,16 +16,16 @@
 ### 2. HEAL_GROUND — 感激 / Gratitude
 
 - 原始简中：秘奥在地面短暂停留时，可以获得一个附加保护层，不可叠加。
-- 建议简中：秘奥在地面停留5s后，可以获得一个附加保护层，不可叠加。
+- 建议简中：秘奥在地面停留 5s 后，可以获得一个附加保护层，不可叠加。
 - Original English: Restores an extra layer of protection (non-stackable) when Mio stays on the ground for a short time.
 - Proposed English: Restores an extra layer of protection (non-stackable) when Mio stays on the ground for 5.0 seconds.
 
 ### 3. HOOK_SLASH — 尖锐发夹 / Sharpened Hairpin
 
 - 原始简中：对敌人使用「发夹」时，可以按 `<icon><Btn_slash></icon>` 切割敌人。
-- 建议简中：对敌人使用「发夹」时，可以按 `<icon><Btn_slash></icon>` 切割敌人。攻击等级 0–5 造成 180/195/215/240/270/300 原始伤害；精准命中时伤害为 1.5 倍。
+- 建议简中：对敌人使用「发夹」时，可以按 `<icon><Btn_slash></icon>` 切割敌人。按攻击等级造成 180/195/215/240/270/300 原始伤害；精准命中时伤害为 1.5 倍。
 - Original English: Grants the ability to slice enemies with `<icon><Btn_slash></icon>` when using the Hairpin on them.
-- Proposed English: Grants the ability to slice enemies with `<icon><Btn_slash></icon>` when using the Hairpin on them. Attack Power levels 0–5 deal 180/195/215/240/270/300 raw damage; a precision hit deals 1.5x damage.
+- Proposed English: Grants the ability to slice enemies with `<icon><Btn_slash></icon>` when using the Hairpin on them. Depending on Attack Power, the slice deals 180/195/215/240/270/300 raw damage; a precision hit deals 1.5x damage.
 
 ### 4. ALEXANDERS_FATE — 亚历山大的命运 / Alexander's Fate
 
@@ -37,16 +37,16 @@
 ### 5. CARLO_HOOK — 故障尾迹 / Glitch Trail
 
 - 原始简中：对任意目标使用「发夹」之后，留下一条尾迹，可以对敌人造成伤害。
-- 建议简中：对任意目标使用「发夹」之后，留下一条持续2.0秒的尾迹，可以对敌人造成 50 原始伤害。
+- 建议简中：对任意目标使用「发夹」之后，留下一条持续 2.0s 的尾迹，每 0.5s 可以对敌人造成 50 原始伤害。
 - Original English: Leaves a trail that hurts enemies after using the Hairpin on any target.
-- Proposed English: Leaves a trail lasting 2.0 seconds that deals 50 raw damage to enemies after using the Hairpin on any target.
+- Proposed English: Leaves a trail lasting 2.0 seconds that deals 50 raw damage to enemies every 0.5 seconds after using the Hairpin on any target.
 
 ### 6. DECOY — 残影 / Afterimage
 
 - 原始简中：按 `<icon><Btn_hook></icon>` 使用「发夹」，产生一个诱饵，敌人会优先攻击此诱饵。经过短暂的延迟之后，诱饵就会爆炸。
-- 建议简中：按 `<icon><Btn_hook></icon>` 使使用「发夹」，产生一个诱饵，敌人会优先攻击此诱饵。经过 2.0 秒的延迟之后，诱饵就会爆炸。攻击等级 0–5 造成 80/100/125/160/200/250 原始伤害。
+- 建议简中：按 `<icon><Btn_hook></icon>` 使用「发夹」，产生一个诱饵，敌人会优先攻击此诱饵。经过 2.0s 的延迟之后，诱饵就会爆炸。根据攻击等级造成 80/100/125/160/200/250 原始伤害。
 - Original English: Using the Hairpin with `<icon><Btn_hook></icon>` generates a decoy that enemies will target first. The decoy explodes after a short delay.
-- Proposed English: Using the Hairpin with `<icon><Btn_hook></icon>` generates a decoy that enemies will target first. The decoy explodes after 2.0 seconds. Attack Power levels 0–5 deal 80/100/125/160/200/250 raw damage.
+- Proposed English: Using the Hairpin with `<icon><Btn_hook></icon>` generates a decoy that enemies will target first. The decoy explodes after 2.0 seconds. Depending on Attack Power, the explosion deals 80/100/125/160/200/250 raw damage.
 
 ### 7. ORB_BLOCK — 碎裂闪避 / Splintering Dodge
 
@@ -65,9 +65,9 @@
 ### 9. SCRAP_ATTACK — 母贝过载 / Nacre Overload
 
 - 原始简中：每携带一点「母贝液滴」，都会提高对敌人造成的伤害。攻击每次击中敌人都会消耗液滴，但是敌人死亡之后，所有的液滴都会恢复。
-- 建议简中：携带 n 点「母贝液滴」时，原始伤害增加 `250 × n / (n + 5000)` 。攻击每次击中敌人都会消耗液滴，但是敌人死亡之后，所有的液滴都会恢复。
+- 建议简中：携带 n 点「母贝液滴」时，原始伤害增加 250 乘以 n，再除以 n 与 5000 的和 。攻击每次击中敌人都会消耗液滴，但是敌人死亡之后，所有的液滴都会恢复。
 - Original English: Damage inflicted on enemies increases for each Nacre Droplet carried. Each attack dealt to an enemy will use Droplets, but all Droplets will be recovered when the enemy dies.
-- Proposed English: While carrying n Nacre Droplets, damage inflicted on enemies gains `250 × n / (n + 5000)` raw damage. Each attack dealt to an enemy will use Droplets, but all Droplets will be recovered when the enemy dies.
+- Proposed English: While carrying n Nacre Droplets, damage inflicted on enemies gains raw damage equal to 250 multiplied by n, then divided by the sum of n and 5000. Each attack dealt to an enemy will use Droplets, but all Droplets will be recovered when the enemy dies.
 
 ### 10. TURBO_GLIDE — 太阳帆 / Sunsail
 
@@ -93,21 +93,21 @@
 ### 13. BETTER_DODGE — 增强式闪避 / Enhanced Dodge
 
 - 原始简中：按 `<icon><Btn_parry></icon>` 闪避攻击的时机延长。
-- 建议简中：`<icon><Btn_parry></icon>` 闪避窗口从 20 帧增加到 28 帧（约 0.333→0.467 秒）；与「非完美聚焦」同装时为 18 帧（约 0.300 秒）。
+- 建议简中：按 `<icon><Btn_parry></icon>` 闪避攻击的时机从 20 帧增加到 28 帧；与「非完美聚焦」同装时为 18 帧，以 1 秒 60 帧为基准。
 - Original English: Dodging attacks with `<icon><Btn_parry></icon>` has an increased timing.
-- Proposed English: Dodging attacks with `<icon><Btn_parry></icon>` has an increased timing, from 20 to 28 frames (about 0.333→0.467 s). With Imperfect Focus, the timing is 18 frames (about 0.300 s).
+- Proposed English: The window for dodging attacks with `<icon><Btn_parry></icon>` increases from 20 to 28 frames. With Imperfect Focus, it is 18 frames, based on 60 frames per second.
 
 ### 14. BIG_ENERGY_DRAIN — 能量榨取 / Energy Leecher
 
 - 原始简中：大幅增加攻击敌人时恢复的能量。
-- 建议简中：攻击敌人时恢复的能量从 20 增加到 110 ，上限 100 。
+- 建议简中：攻击敌人时恢复的能量从 20% 增加到 100% 。
 - Original English: Large increase to energy recovered when attacking an enemy.
-- Proposed English: Increases energy recovered when attacking an enemy from 20 to 110, up to the maximum of 100.
+- Proposed English: Increases energy recovered when attacking an enemy from 20% to 100%.
 
 ### 15. COUNTER_ATTACK — 应对措施 / Counter Measures
 
 - 原始简中：按 `<icon><Btn_parry></icon>` 闪避一次攻击，可以对敌人造成“锁定目标”状态。
-- 建议简中：用 `<icon><Btn_parry></icon>` 闪避一次攻击，可以对敌人造成 5.0 秒“锁定目标”状态，不可叠加。
+- 建议简中：用 `<icon><Btn_parry></icon>` 闪避一次攻击，可以对敌人造成 5.0s “锁定目标”状态，不可叠加。
 - Original English: Dodging an attack with `<icon><Btn_parry></icon>` applies the "targeted" status to the enemy.
 - Proposed English: Dodging an attack with `<icon><Btn_parry></icon>` applies the "targeted" status to the enemy for 5.0 seconds (non-stackable).
 
@@ -135,23 +135,23 @@
 ### 19. GLIDE_BERSERKER — 猛禽 / Bird of Prey
 
 - 原始简中：使用滑翔翼时，对敌人造成的伤害暂时增加。
-- 建议简中：滑翔期间每击增加基础伤害的 50%；停止滑翔后继续生效 2.0 秒。
+- 建议简中：滑翔期间每击增加基础伤害的 50%；停止滑翔后继续生效 2.0s。
 - Original English: Damage inflicted on enemies temporarily increases while using the Sail.
 - Proposed English: Damage inflicted on enemies gains 50% of the attack's base damage while using the Sail and for 2.0 seconds afterward.
 
 ### 20. GOO_REVENGE — 防御机制 / Defense Mechanism
 
 - 原始简中：秘奥被击中时，在身边引发一次爆炸。
-- 建议简中：秘奥被击中时，在身边引发一次爆炸，造成 200 原始伤害，持续 1.0 秒。
+- 建议简中：秘奥被击中时，在身边引发一次爆炸，造成 200 原始伤害，持续 1.0s。
 - Original English: Creates an explosion around Mio when she takes a hit.
 - Proposed English: Creates an explosion around Mio that deals 200 raw damage and lasts 1.0 second when she takes a hit.
 
 ### 21. HEAVY_ATTACK — 动能猛推 / Kinetic Thrust
 
 - 原始简中：连击的最后一次攻击可造成更高伤害。
-- 建议简中：连击最后一击按攻击等级 0–5 额外增加 60/75/95/120/150/180 原始伤害。
+- 建议简中：连击最后一击按攻击等级额外增加 60/75/95/120/150/180 原始伤害。
 - Original English: The last attack of the combo deals more damage
-- Proposed English: The last attack of the combo deals 60/75/95/120/150/180 additional raw damage at Attack Power levels 0–5.
+- Proposed English: Depending on Attack Power, the last attack of the combo deals 60/75/95/120/150/180 additional raw damage.
 
 ### 22. HOOK_BERSERKER — 野猫 / Wild Cat
 
@@ -163,7 +163,7 @@
 ### 23. LAST_CHANCE — 临时恢复 / Makeshift Recovery
 
 - 原始简中：快速击败一个击中过秘奥的敌人，可以获得一个附加保护层，不可叠加。
-- 建议简中：5.0 秒内击败一个击中过秘奥的敌人，可以获得一个附加保护层，不可叠加。
+- 建议简中：5.0s 内击败一个击中过秘奥的敌人，可以获得一个附加保护层，不可叠加。
 - Original English: Quickly defeating an enemy that has hit Mio restores one extra layer of protection (non-stackable).
 - Proposed English: Defeating an enemy within 5.0 seconds after it hits Mio restores one extra layer of protection (non-stackable).
 
@@ -177,7 +177,7 @@
 ### 25. SPIDER_BERSERKER — 黑寡妇 / Black Widow
 
 - 原始简中：使用神行步时，对敌人造成的伤害暂时增加。
-- 建议简中：神行步期间每击增加基础伤害的 50%；停止滑翔后继续生效 0.5 秒。
+- 建议简中：神行步期间每击增加基础伤害的 50%；停止神行步后继续生效 0.5s。
 - Original English: Damage inflicted on enemies temporarily increases while using the Striders.
 - Proposed English: Damage inflicted on enemies gains 50% of the attack's base damage while using the Striders and for 0.5 seconds afterward.
 
@@ -200,7 +200,7 @@
 - 原始简中：被击中后会更快恢复。
 - 建议简中：被击中后恢复时间从0.5s缩短到0.25s。
 - Original English: Quicker recovery after getting hit.
-- Proposed English: Quicker recovery after getting hit, reducing the recovery threshold from 30 to 15 frames (about 0.500→0.250 s at 60 Hz).
+- Proposed English: Quicker recovery after getting hit, reducing recovery time from 0.5 to 0.25 seconds.
 
 ### 29. KINETIC_CONVERSION — 疼痛转化 / Pain Conversion
 
@@ -226,9 +226,9 @@
 ### 32. MORE_SCRAPS — 高效拆解 / Effective Dismantlement
 
 - 原始简中：敌人在死亡时会进一步掉落更多「母贝液滴」。
-- 建议简中：敌人在死亡时会进一步掉落更多「母贝液滴」。原掉落 N=0/1 时变为 N+3，N≥2 时变为 2N；与「资源短缺」同装时为 0→2、1→3、N≥2 时变为 1.85N。
+- 建议简中：敌人在死亡时掉落「母贝液滴」变为 2 倍。与「资源短缺」同装时，变为 1.85 倍。
 - Original English: Enemies leak a lot more Nacre Droplets when dying.
-- Proposed English: Enemies leak a lot more Nacre Droplets when dying. An original drop N becomes N+3 when N=0/1, or 2N when N≥2. With Resources Shortage: 0→2, 1→3, and N≥2→trunc(1.85N).
+- Proposed English: Enemies drop twice as many Nacre Droplets when dying. With Resources Shortage equipped, they drop 1.85 times as many.
 
 ### 33. ORB_RECOVERY — 整理碎片 / Defragmentation
 
@@ -240,23 +240,23 @@
 ### 34. QUICK_RECHARGE — 「心」的偏爱 / The Heart's Favourite
 
 - 原始简中：站在地面上时，加快能量恢复。
-- 建议简中：地面回满能量的持续时间从 0.70 秒缩短到 0.35 秒；与「拆分处理」同装时为 1.05 秒。
+- 建议简中：地面回满能量的持续时间从 0.70s缩短到 0.35s；与「拆分处理」同装时为 1.05s。
 - Original English: Energy recharges quicker when on the ground.
 - Proposed English: Energy recharges quicker when on the ground: full-recharge duration decreases from 0.70 to 0.35 seconds. With Split Process, the duration is 1.05 seconds.
 
 ### 35. KURO_CHARM — 非完美聚焦 / Imperfect Focus
 
 - 原始简中：增加调整元件栏位的数量，但是用 `<icon><Btn_parry></icon>` 闪躲攻击的时机会缩短。
-- 建议简中：增加调整元件栏位的数量，但是用 `<icon><Btn_parry></icon>` 闪躲攻击的时机会从 20 帧缩短到 10 帧（约 0.167 秒）；与「增强式闪避」同装时为 18 帧。
+- 建议简中：增加调整元件栏位的数量，但是用 `<icon><Btn_parry></icon>` 闪躲攻击的时机会从 20 帧缩短到 10 帧；与「增强式闪避」同装时为 18 帧，以1秒 60 帧为基准。
 - Original English: Increases the number of modifier slots, but the timing for dodging attacks with `<icon><Btn_parry></icon>` is reduced.
-- Proposed English: Increases the number of modifier slots, but the timing for dodging attacks with `<icon><Btn_parry></icon>` is reduced from 20 to 10 frames (about 0.167 s). With Enhanced Dodge, the timing is 18 frames.
+- Proposed English: Increases the number of modifier slots, but the window for dodging attacks with `<icon><Btn_parry></icon>` is reduced from 20 to 10 frames. With Enhanced Dodge, it is 18 frames, based on 60 frames per second.
 
 ### 36. LESS_SCRAPS — 资源短缺 / Resources Shortage
 
 - 原始简中：增加调整元件栏位的数量，但是击败敌人后掉落的「母贝液滴」较少。
-- 建议简中：增加调整元件栏位的数量，但是击败敌人后掉落的「母贝液滴」原掉落 N=0/1 时变为 1 , N≥2 时变为 0.85N；与「高效拆解」同装时为 0→2、1→3、1.85N。
+- 建议简中：增加调整元件栏位的数量，但是击败敌人后掉落的「母贝液滴」变为0.85倍；与「高效拆解」同装时为1.85倍。
 - Original English: Increases the number of modifier slots, but enemies drop fewer Nacre Droplets when defeated.
-- Proposed English: Increases the number of modifier slots, but enemies drop fewer Nacre Droplets when defeated. An original drop N becomes `max(1, trunc(0.85N))`. With Effective Dismantlement: 0→2, 1→3, and N≥2→trunc(1.85N).
+- Proposed English: Increases the number of modifier slots, but defeated enemies drop 0.85 times as many Nacre Droplets. With Effective Dismantlement equipped, they drop 1.85 times as many.
 
 ### 37. SHIELD_DEC — 轻量化躯壳 / Thinner Frame
 
@@ -268,7 +268,7 @@
 ### 38. SLOW_ENERGY — 拆分处理 / Split Process
 
 - 原始简中：增加调整元件栏位的数量，但是能量恢复减慢。
-- 建议简中：增加调整元件栏位的数量，但能量恢复所需时间从 0.70 秒变为 1.40 秒；与「心」的偏爱同装时为 1.05 秒。
+- 建议简中：增加调整元件栏位的数量，但能量恢复所需时间从 0.70s 变为 1.40s ；与「心」的偏爱同装时为 1.05s 。
 - Original English: Increases the number of modifier slots, but energy recharges more slowly.
 - Proposed English: Increases the number of modifier slots, but energy recharges more slowly: full-recharge duration increases from 0.70 to 1.40 seconds, or 1.05 seconds with The Heart's Favourite.
 

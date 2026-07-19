@@ -14,6 +14,10 @@ DWORD WINAPI InitializeMod(void*) {
 } // namespace
 
 extern "C" __declspec(dllexport) void ModInit(char* id) {
+    if (const HWND console = GetConsoleWindow(); console != nullptr) {
+        ShowWindow(console, SW_HIDE);
+    }
+
     MioQol::Runtime::SetModId(id);
     MioQol::Runtime::Log("Initializing MIO QoL Mod 1.3.0.");
 

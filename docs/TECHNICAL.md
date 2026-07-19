@@ -8,6 +8,12 @@ Mod 使用 MinHook 在当前 `mio.exe` 进程中安装 15 个 Hook：护符槽�
 
 所有功能都只改变当前进程中的调用结果或临时状态，不重写游戏资源和存档。
 
+## 隐藏 Loader 控制台
+
+官方 Mod Loader 会为日志创建一个控制台窗口。`ModInit` 进入后，Mod 立即调用 `GetConsoleWindow()` 取得该窗口，并用 `ShowWindow(..., SW_HIDE)` 隐藏它。这里只隐藏窗口，不调用 `FreeConsole`、不关闭标准输出句柄，也不修改 Loader 文件，因此 Loader 与 Mod 的日志逻辑仍能继续工作。
+
+Loader 必须先完成一部分初始化才能加载本 DLL，所以控制台可能在启动早期短暂闪现；从本 Mod 获得执行权之后会保持隐藏。如果本 Mod 因缺失依赖而根本没有被加载，控制台也不会被它隐藏，便于查看启动错误。
+
 ## 护符槽位消耗为原值的 1/5
 
 游戏通过统一的 `trinket_slot_cost(String const&)` 取得护符槽位值。替代函数先调用原函数，再对返回的整数执行 `originalCost / 5`。
