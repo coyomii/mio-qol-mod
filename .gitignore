@@ -1,5 +1,6 @@
 /build/
 /dist/
+/private-release/
 /.vcpkg-cache/
 /.vcpkg-downloads/
 *.user

@@ -60,7 +60,7 @@ Mod 会核对 PE 时间戳、映像大小、Modding API 返回的 RVA、全局�
 - [MinHook](https://github.com/TsudaKageyu/minhook) v1.3.4（官方源码位于 `third_party/minhook-1.3.4`）
 - MSVC、CMake 和 Ninja
 
-上游 Loader/API 二进制不包含在本仓库中。
+上游 Loader/API 二进制不包含在本仓库中。公开安装器检测到依赖缺失或版本不匹配时，会直接下载官方固定版本的 Release 文件，先核对文件大小和 SHA-256，再安装 Loader 1.0.2 与 API 0.1.1；因此新电脑只需运行一个安装器。依赖已经匹配时不会联网。
 
 官方 Loader 1.0.2 会在游戏启动时创建日志控制台，并可能在当前用户的 `AppCompatFlags\Layers` 中写入默认 C 盘游戏路径的兼容性值；非默认安装目录不会使用该条路径。本 Mod 在 `ModInit` 被调用后立即隐藏控制台，但 Loader 初始化早于 Mod，因此窗口仍可能在启动时短暂闪现。Loader 仓库未声明许可证，本项目不修改或再分发它。
 
@@ -76,7 +76,7 @@ Mod 会核对 PE 时间戳、映像大小、Modding API 返回的 RVA、全局�
 
 ```text
 build/release-vendored/mio-qol.dll
-build/release-vendored/MIO-QoL-Installer-v1.3.0.exe
+build/release-vendored/MIO-QoL-Installer-v1.3.1.exe
 ```
 
 生成可发布文件和 SHA-256 清单：
@@ -87,7 +87,7 @@ build/release-vendored/MIO-QoL-Installer-v1.3.0.exe
 
 发布目录为 `dist/`。安装器是原生 x64 单文件 EXE，默认跟随 Windows UI 语言，并可在界面中切换简体中文或 English；该选择会同时写入游戏内面板和 42 条护符说明所用的语言设置。安装器会自动查找 Steam 库，也允许手动选择 MIO 文件夹，并提供安装/更新和卸载按钮。卸载只删除活动 DLL 与清单，保留 `modconfig/mio-qol/settings.ini` 和备份。
 
-由于上游许可证限制，安装器不包含 Mod Loader 或 Modding API；检测不到这两个运行依赖时会停止安装并明确列出缺失文件。
+公开安装器不重新分发上游二进制；它在需要时从 MIO-Modding 的官方 GitHub Release 下载并校验固定版本。第一次完整安装需要能够访问 GitHub，之后更新本 Mod 时若依赖校验通过则不再下载。项目总备份另含一个仅供作者自用、未上传 GitHub 的完全离线安装器。
 
 安装前可离线校验当前游戏版本和 28 个目标函数入口：
 

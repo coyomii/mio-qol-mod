@@ -19,7 +19,7 @@ extern "C" __declspec(dllexport) void ModInit(char* id) {
     }
 
     MioQol::Runtime::SetModId(id);
-    MioQol::Runtime::Log("Initializing MIO QoL Mod 1.3.0.");
+    MioQol::Runtime::Log("Initializing MIO QoL Mod 1.3.1.");
 
     HANDLE thread = CreateThread(nullptr, 0, InitializeMod, nullptr, 0, nullptr);
     if (thread != nullptr) {

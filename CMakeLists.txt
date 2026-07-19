@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(MioQolMod VERSION 1.3.0 LANGUAGES CXX)
+project(MioQolMod VERSION 1.3.1 LANGUAGES CXX)
 
 option(MIO_QOL_BUILD_PERSONAL_FULL_INSTALLER
     "Build a local-only installer with user-supplied Loader/API binaries" OFF)
@@ -84,9 +84,11 @@ if(WIN32)
     )
     target_link_libraries(mio-qol-installer PRIVATE
         advapi32
+        bcrypt
         comctl32
         ole32
         shell32
+        winhttp
     )
     target_link_options(mio-qol-installer PRIVATE
         "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
@@ -164,7 +166,7 @@ if(WIN32)
             MIO_QOL_VERSION=L"${PROJECT_VERSION}"
         )
         target_link_libraries(mio-qol-personal-installer PRIVATE
-            advapi32 comctl32 ole32 shell32)
+            advapi32 bcrypt comctl32 ole32 shell32 winhttp)
         target_link_options(mio-qol-personal-installer PRIVATE
             "/MANIFESTUAC:level='requireAdministrator' uiAccess='false'"
             "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/installer/installer.manifest"

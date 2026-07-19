@@ -12,7 +12,7 @@ $buildDirectory = Join-Path $sourceRoot 'build\release-vendored'
 $distribution = Join-Path $sourceRoot 'dist'
 New-Item -ItemType Directory -Force -Path $distribution | Out-Null
 
-$installerName = 'MIO-QoL-Installer-v1.3.0.exe'
+$installerName = 'MIO-QoL-Installer-v1.3.1.exe'
 $installer = Join-Path $buildDirectory $installerName
 $dll = Join-Path $buildDirectory 'mio-qol.dll'
 foreach ($required in @($installer, $dll)) {

@@ -1,11 +1,14 @@
 #include "resource.h"
 
 #include <Windows.h>
+#include <bcrypt.h>
 #include <CommCtrl.h>
 #include <ShObjIdl.h>
 #include <TlHelp32.h>
+#include <WinHttp.h>
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <regex>
@@ -39,11 +42,13 @@ struct Texts {
     const wchar_t* installed;
     const wchar_t* running;
     const wchar_t* bundledReady;
+    const wchar_t* downloading;
+    const wchar_t* preparing;
     const wchar_t* description;
 };
 
 constexpr Texts kZh{
-    L"MIO QoL Mod 安装器", L"MIO QoL Mod 1.3.0", L"语言", L"跟随系统",
+    L"MIO QoL Mod 安装器", L"MIO QoL Mod 1.3.1", L"语言", L"跟随系统",
     L"MIO 游戏文件夹", L"浏览…", L"一键安装 / 更新", L"一键卸载",
     L"请选择包含 mio.exe 的游戏文件夹。",
     L"缺少 MIO Mod Loader 或 Modding API。",
@@ -51,14 +56,16 @@ constexpr Texts kZh{
     L"请先退出 MIO，再安装或卸载。",
 #ifdef MIO_QOL_BUNDLE_RUNTIME
     L"已找到游戏，可以安装或更新。",
+    L"正在准备完整运行环境…", L"正在安装完整运行环境…",
     L"完整版本安装器"};
 #else
-    L"",
-    L"安装器内嵌本 Mod，不联网。上游 Loader/API 不随包分发；安装前只检测它们是否存在。卸载会保留用户设置和备份。"};
+    L"缺少或版本不匹配的运行依赖；安装时会自动下载官方固定版本。",
+    L"正在下载官方运行依赖…", L"正在校验并安装运行依赖…",
+    L"完整版本安装器"};
 #endif
 
 constexpr Texts kEn{
-    L"MIO QoL Mod Installer", L"MIO QoL Mod 1.3.0", L"Language",
+    L"MIO QoL Mod Installer", L"MIO QoL Mod 1.3.1", L"Language",
     L"Follow system", L"MIO game folder", L"Browse…", L"Install / Update",
     L"Uninstall", L"Select the game folder containing mio.exe.",
     L"MIO Mod Loader or Modding API is missing.",
@@ -67,10 +74,12 @@ constexpr Texts kEn{
     L"Close MIO before installing or uninstalling.",
 #ifdef MIO_QOL_BUNDLE_RUNTIME
     L"The game was found. Ready to install or update.",
+    L"Preparing the complete runtime…", L"Installing the complete runtime…",
     L"Full installer"};
 #else
-    L"",
-    L"This offline installer embeds only this Mod. Upstream Loader/API files are not redistributed; their presence is checked. Uninstalling preserves settings and backups."};
+    L"Runtime files are missing or mismatched; pinned official versions will be downloaded during installation.",
+    L"Downloading official runtime files…", L"Verifying and installing runtime files…",
+    L"Full installer"};
 #endif
 
 HINSTANCE g_instance{};
@@ -81,6 +90,38 @@ HFONT g_font{}, g_headingFont{};
 UINT g_dpi{96};
 Language g_language{Language::Automatic};
 bool g_updating{}, g_statusError{};
+
+#ifndef MIO_QOL_BUNDLE_RUNTIME
+constexpr wchar_t kLoaderUrl[] =
+    L"https://github.com/MIO-Modding/mod-loader/releases/download/1.0.2/winhttp.dll";
+constexpr wchar_t kApiUrl[] =
+    L"https://github.com/MIO-Modding/mio-modding-api/releases/download/v0.1.1/mio-modding-api.zip";
+constexpr wchar_t kApiArchiveSha256[] =
+    L"D58085D1854F357CB0F550A9AAE820F0416B919AE06D4C782F2354FC1E0E8517";
+
+struct RuntimeFileSpec {
+    const wchar_t* stagedName;
+    const wchar_t* targetRelative;
+    std::uintmax_t size;
+    const wchar_t* sha256;
+};
+
+constexpr std::array<RuntimeFileSpec, 6> kRuntimeFiles{{
+    {L"winhttp.dll", L"winhttp.dll", 374784,
+     L"27ADA8E5EAB7F54695CECF116202E1E628778CE20700D2153090EBC303540913"},
+    {L"mio-modding-api.dll", L"mods/mio-modding-api/mio-modding-api.dll",
+     1157632,
+     L"14FDF63C245D72CBF4C0CDA8F544ED289978E6A6E84CBB901DD76701FCE1CF68"},
+    {L"mod.json", L"mods/mio-modding-api/mod.json", 150,
+     L"2AB875FE14564800F044CE8E3AF4DF9B200D62AA9118303E04335DDE39486C77"},
+    {L"methods.json", L"mods/mio-modding-api/methods.json", 7558136,
+     L"4186C1007EB3C6C5EE5D8F98CEFAEDBBC650D2B54F734D4F5DC06DC72A224826"},
+    {L"structs.json", L"mods/mio-modding-api/structs.json", 5282508,
+     L"4B9AFE9B03FB778993F18B98B99C4CFCDB02DFCF51779C2B43C840C297EC2256"},
+    {L"variables.json", L"mods/mio-modding-api/variables.json", 159407,
+     L"B3B40092551C8560BB0F4B96E92558B25CAF914BAE4993B174DD25D7F7CC2574"},
+}};
+#endif
 
 bool UseChinese() {
     if (g_language == Language::Chinese) return true;
@@ -244,9 +285,99 @@ bool MioRunning() {
     return found;
 }
 
+#ifndef MIO_QOL_BUNDLE_RUNTIME
+bool Sha256(const fs::path& path, std::wstring& digest) {
+    digest.clear();
+    const HANDLE file = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+
+    BCRYPT_ALG_HANDLE algorithm{};
+    BCRYPT_HASH_HANDLE hash{};
+    DWORD objectSize{};
+    DWORD resultSize{};
+    std::vector<unsigned char> object;
+    std::array<unsigned char, 32> bytes{};
+    bool okay = false;
+
+    NTSTATUS status = BCryptOpenAlgorithmProvider(
+        &algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+    if (status < 0) goto cleanup;
+    status = BCryptGetProperty(
+        algorithm, BCRYPT_OBJECT_LENGTH,
+        reinterpret_cast<PUCHAR>(&objectSize), sizeof(objectSize),
+        &resultSize, 0);
+    if (status < 0 || objectSize == 0) goto cleanup;
+    object.resize(objectSize);
+    status = BCryptCreateHash(algorithm, &hash, object.data(), objectSize,
+                              nullptr, 0, 0);
+    if (status < 0) goto cleanup;
+
+    {
+        std::array<unsigned char, 64 * 1024> buffer{};
+        for (;;) {
+            DWORD read{};
+            if (!ReadFile(file, buffer.data(),
+                          static_cast<DWORD>(buffer.size()), &read, nullptr))
+                goto cleanup;
+            if (read == 0) break;
+            status = BCryptHashData(hash, buffer.data(), read, 0);
+            if (status < 0) goto cleanup;
+        }
+    }
+
+    status = BCryptFinishHash(hash, bytes.data(),
+                              static_cast<ULONG>(bytes.size()), 0);
+    if (status < 0) goto cleanup;
+    {
+        constexpr wchar_t hex[] = L"0123456789ABCDEF";
+        digest.reserve(bytes.size() * 2);
+        for (const unsigned char value : bytes) {
+            digest.push_back(hex[value >> 4]);
+            digest.push_back(hex[value & 0x0f]);
+        }
+    }
+    okay = true;
+
+cleanup:
+    if (hash) BCryptDestroyHash(hash);
+    if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    CloseHandle(file);
+    return okay;
+}
+
+bool RuntimeFileMatches(const fs::path& path,
+                        const RuntimeFileSpec& expected) {
+    std::error_code error;
+    if (!fs::is_regular_file(path, error) ||
+        fs::file_size(path, error) != expected.size || error)
+        return false;
+    std::wstring digest;
+    return Sha256(path, digest) &&
+           _wcsicmp(digest.c_str(), expected.sha256) == 0;
+}
+
+bool OfficialRuntimeReady(const fs::path& game) {
+    for (const auto& file : kRuntimeFiles) {
+        if (!RuntimeFileMatches(game / file.targetRelative, file))
+            return false;
+    }
+    return true;
+}
+#endif
+
 std::vector<std::wstring> Missing(const fs::path& game) {
     std::vector<std::wstring> result;
     std::error_code error;
+    for (const wchar_t* name :
+         {L"methods.json", L"structs.json", L"variables.json"}) {
+        if (!fs::is_regular_file(
+                game / L"mods" / L"mio-modding-api" / name, error))
+            result.emplace_back(
+                (fs::path(L"mods") / L"mio-modding-api" / name).wstring());
+        error.clear();
+    }
     if (!fs::is_regular_file(game / L"winhttp.dll", error))
         result.emplace_back(L"winhttp.dll (MIO Mod Loader)");
     error.clear();
@@ -280,7 +411,7 @@ void RefreshStatus() {
 #ifdef MIO_QOL_BUNDLE_RUNTIME
     else if (!Missing(game).empty()) SetStatus(T().bundledReady, false);
 #else
-    else if (!Missing(game).empty()) SetStatus(T().missing, true);
+    else if (!OfficialRuntimeReady(game)) SetStatus(T().missing, false);
 #endif
     else if (Installed(game)) SetStatus(T().installed, false);
     else SetStatus(T().ready, false);
@@ -365,6 +496,337 @@ bool WriteResource(int id, const fs::path& output, std::wstring& error) {
     }
     return okay;
 }
+
+#ifndef MIO_QOL_BUNDLE_RUNTIME
+bool DownloadFile(const wchar_t* url, const fs::path& output,
+                  std::wstring& error) {
+    URL_COMPONENTS components{};
+    components.dwStructSize = sizeof(components);
+    components.dwSchemeLength = static_cast<DWORD>(-1);
+    components.dwHostNameLength = static_cast<DWORD>(-1);
+    components.dwUrlPathLength = static_cast<DWORD>(-1);
+    components.dwExtraInfoLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(url, 0, 0, &components)) {
+        error = ErrorText(GetLastError());
+        return false;
+    }
+
+    const std::wstring host(components.lpszHostName,
+                            components.dwHostNameLength);
+    std::wstring resource(components.lpszUrlPath,
+                          components.dwUrlPathLength);
+    if (components.lpszExtraInfo && components.dwExtraInfoLength)
+        resource.append(components.lpszExtraInfo,
+                        components.dwExtraInfoLength);
+
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG proxy{};
+    const bool haveProxy =
+        WinHttpGetIEProxyConfigForCurrentUser(&proxy) != FALSE;
+    const DWORD accessType =
+        haveProxy && proxy.lpszProxy
+            ? WINHTTP_ACCESS_TYPE_NAMED_PROXY
+            : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+    HINTERNET session = WinHttpOpen(
+        L"MIO-QoL-Installer/1.3.1", accessType,
+        haveProxy && proxy.lpszProxy ? proxy.lpszProxy
+                                    : WINHTTP_NO_PROXY_NAME,
+        haveProxy && proxy.lpszProxyBypass ? proxy.lpszProxyBypass
+                                          : WINHTTP_NO_PROXY_BYPASS,
+        0);
+    if (proxy.lpszAutoConfigUrl) GlobalFree(proxy.lpszAutoConfigUrl);
+    if (proxy.lpszProxy) GlobalFree(proxy.lpszProxy);
+    if (proxy.lpszProxyBypass) GlobalFree(proxy.lpszProxyBypass);
+    if (!session) {
+        error = ErrorText(GetLastError());
+        return false;
+    }
+
+    WinHttpSetTimeouts(session, 10000, 10000, 30000, 30000);
+    HINTERNET connection{};
+    HINTERNET request{};
+    HANDLE file = INVALID_HANDLE_VALUE;
+    bool okay = false;
+    do {
+        connection = WinHttpConnect(session, host.c_str(),
+                                    components.nPort, 0);
+        if (!connection) {
+            error = ErrorText(GetLastError());
+            break;
+        }
+        const DWORD flags =
+            components.nScheme == INTERNET_SCHEME_HTTPS
+                ? WINHTTP_FLAG_SECURE
+                : 0;
+        request = WinHttpOpenRequest(
+            connection, L"GET", resource.c_str(), nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!request) {
+            error = ErrorText(GetLastError());
+            break;
+        }
+        DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY,
+                         &redirectPolicy, sizeof(redirectPolicy));
+        if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+            !WinHttpReceiveResponse(request, nullptr)) {
+            error = ErrorText(GetLastError());
+            break;
+        }
+        DWORD status{};
+        DWORD statusSize = sizeof(status);
+        if (!WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
+                WINHTTP_NO_HEADER_INDEX)) {
+            error = ErrorText(GetLastError());
+            break;
+        }
+        if (status < 200 || status >= 300) {
+            error = L"HTTP " + std::to_wstring(status);
+            break;
+        }
+        file = CreateFileW(output.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            error = ErrorText(GetLastError());
+            break;
+        }
+        std::array<unsigned char, 64 * 1024> buffer{};
+        for (;;) {
+            DWORD read{};
+            if (!WinHttpReadData(request, buffer.data(),
+                                 static_cast<DWORD>(buffer.size()), &read)) {
+                error = ErrorText(GetLastError());
+                break;
+            }
+            if (read == 0) {
+                okay = FlushFileBuffers(file) != FALSE;
+                if (!okay) error = ErrorText(GetLastError());
+                break;
+            }
+            DWORD written{};
+            if (!WriteFile(file, buffer.data(), read, &written, nullptr) ||
+                written != read) {
+                error = ErrorText(GetLastError());
+                break;
+            }
+        }
+    } while (false);
+
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    if (request) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    WinHttpCloseHandle(session);
+    if (!okay) DeleteFileW(output.c_str());
+    return okay;
+}
+
+std::wstring QuoteCommandArgument(const fs::path& value) {
+    return std::wstring(1, L'"') + value.wstring() +
+           std::wstring(1, L'"');
+}
+
+bool ExtractZip(const fs::path& archive, const fs::path& output,
+                std::wstring& error) {
+    std::wstring systemDirectory(32768, L'\0');
+    const UINT length = GetSystemDirectoryW(
+        systemDirectory.data(), static_cast<UINT>(systemDirectory.size()));
+    if (!length || length >= systemDirectory.size()) {
+        error = ErrorText(GetLastError());
+        return false;
+    }
+    systemDirectory.resize(length);
+    const fs::path tar = fs::path(systemDirectory) / L"tar.exe";
+    std::error_code existsError;
+    if (!fs::is_regular_file(tar, existsError)) {
+        error = UseChinese()
+            ? L"系统缺少 tar.exe，无法解压官方 API 包。"
+            : L"Windows tar.exe is unavailable; the official API package cannot be extracted.";
+        return false;
+    }
+
+    std::wstring command = QuoteCommandArgument(tar) + L" -xf " +
+                           QuoteCommandArgument(archive) + L" -C " +
+                           QuoteCommandArgument(output);
+    std::vector<wchar_t> mutableCommand(command.begin(), command.end());
+    mutableCommand.push_back(L'\0');
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(tar.c_str(), mutableCommand.data(), nullptr, nullptr,
+                        FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+                        &startup, &process)) {
+        error = ErrorText(GetLastError());
+        return false;
+    }
+    CloseHandle(process.hThread);
+    const DWORD wait = WaitForSingleObject(process.hProcess, 120000);
+    DWORD exitCode{};
+    bool okay = wait == WAIT_OBJECT_0 &&
+                GetExitCodeProcess(process.hProcess, &exitCode) &&
+                exitCode == 0;
+    if (wait == WAIT_TIMEOUT) {
+        TerminateProcess(process.hProcess, ERROR_TIMEOUT);
+        error = UseChinese() ? L"解压官方 API 包超时。"
+                             : L"Extracting the official API package timed out.";
+    } else if (!okay) {
+        error = UseChinese() ? L"无法解压官方 API 包。"
+                             : L"The official API package could not be extracted.";
+    }
+    CloseHandle(process.hProcess);
+    return okay;
+}
+
+bool VerifyStagedFile(const fs::path& path,
+                      const RuntimeFileSpec& expected,
+                      std::wstring& error) {
+    if (RuntimeFileMatches(path, expected)) return true;
+    error = UseChinese()
+        ? L"下载文件校验失败：" + std::wstring(expected.stagedName)
+        : L"Downloaded file verification failed: " +
+              std::wstring(expected.stagedName);
+    return false;
+}
+
+bool CommitRuntimeFiles(const fs::path& game,
+                        const fs::path& loader,
+                        const fs::path& extracted,
+                        std::wstring& error) {
+    const fs::path api = game / L"mods" / L"mio-modding-api";
+    std::error_code directoryError;
+    fs::create_directories(api, directoryError);
+    if (directoryError) {
+        error = Utf8(directoryError.message());
+        return false;
+    }
+
+    const std::wstring suffix =
+        L".tmp." + std::to_wstring(GetCurrentProcessId());
+    std::array<fs::path, kRuntimeFiles.size()> targets{};
+    std::array<fs::path, kRuntimeFiles.size()> temporaries{};
+    std::array<fs::path, kRuntimeFiles.size()> backups{};
+    std::array<bool, kRuntimeFiles.size()> hadExisting{};
+
+    for (std::size_t index = 0; index < kRuntimeFiles.size(); ++index) {
+        targets[index] = game / kRuntimeFiles[index].targetRelative;
+        temporaries[index] = targets[index].wstring() + suffix;
+        backups[index] =
+            targets[index].wstring() + L".pre-installer.bak";
+        const fs::path source =
+            index == 0 ? loader
+                       : extracted / kRuntimeFiles[index].stagedName;
+        if (!CopyFileW(source.c_str(), temporaries[index].c_str(), FALSE)) {
+            error = ErrorText(GetLastError());
+            for (const auto& temporary : temporaries)
+                if (!temporary.empty()) DeleteFileW(temporary.c_str());
+            return false;
+        }
+    }
+
+    for (std::size_t index = 0; index < kRuntimeFiles.size(); ++index) {
+        std::error_code existsError;
+        hadExisting[index] =
+            fs::is_regular_file(targets[index], existsError);
+        if (hadExisting[index] &&
+            !CopyFileW(targets[index].c_str(), backups[index].c_str(),
+                       FALSE)) {
+            error = ErrorText(GetLastError());
+            for (const auto& temporary : temporaries)
+                DeleteFileW(temporary.c_str());
+            return false;
+        }
+    }
+
+    std::size_t committed{};
+    for (; committed < kRuntimeFiles.size(); ++committed) {
+        if (!MoveFileExW(temporaries[committed].c_str(),
+                         targets[committed].c_str(),
+                         MOVEFILE_REPLACE_EXISTING |
+                             MOVEFILE_WRITE_THROUGH)) {
+            error = ErrorText(GetLastError());
+            break;
+        }
+    }
+    if (committed != kRuntimeFiles.size()) {
+        for (std::size_t index = 0; index < committed; ++index) {
+            if (hadExisting[index])
+                CopyFileW(backups[index].c_str(), targets[index].c_str(),
+                          FALSE);
+            else
+                DeleteFileW(targets[index].c_str());
+        }
+        for (std::size_t index = committed;
+             index < temporaries.size(); ++index)
+            DeleteFileW(temporaries[index].c_str());
+        return false;
+    }
+    return true;
+}
+
+bool InstallOfficialRuntime(const fs::path& game, std::wstring& error) {
+    if (OfficialRuntimeReady(game)) return true;
+
+    std::error_code tempError;
+    const fs::path root =
+        fs::temp_directory_path(tempError) /
+        (L"mio-qol-installer-" +
+         std::to_wstring(GetCurrentProcessId()) + L"-" +
+         std::to_wstring(GetTickCount64()));
+    if (tempError || !fs::create_directories(root, tempError) || tempError) {
+        error = tempError ? Utf8(tempError.message())
+                          : L"Unable to create a temporary directory.";
+        return false;
+    }
+    const fs::path loader = root / L"winhttp.dll";
+    const fs::path archive = root / L"mio-modding-api.zip";
+    const fs::path extracted = root / L"api";
+    fs::create_directories(extracted, tempError);
+    if (tempError) {
+        error = Utf8(tempError.message());
+        fs::remove_all(root, tempError);
+        return false;
+    }
+
+    bool okay = false;
+    do {
+        SetStatus(T().downloading, false);
+        UpdateWindow(g_status);
+        if (!DownloadFile(kLoaderUrl, loader, error) ||
+            !VerifyStagedFile(loader, kRuntimeFiles[0], error) ||
+            !DownloadFile(kApiUrl, archive, error))
+            break;
+        const RuntimeFileSpec archiveSpec{
+            L"mio-modding-api.zip", L"", 2152741, kApiArchiveSha256};
+        if (!VerifyStagedFile(archive, archiveSpec, error) ||
+            !ExtractZip(archive, extracted, error))
+            break;
+        for (std::size_t index = 1;
+             index < kRuntimeFiles.size(); ++index) {
+            if (!VerifyStagedFile(
+                    extracted / kRuntimeFiles[index].stagedName,
+                    kRuntimeFiles[index], error))
+                break;
+            if (index + 1 == kRuntimeFiles.size()) okay = true;
+        }
+        if (!okay) break;
+        SetStatus(T().preparing, false);
+        UpdateWindow(g_status);
+        okay = CommitRuntimeFiles(game, loader, extracted, error) &&
+               OfficialRuntimeReady(game);
+        if (!okay && error.empty())
+            error = UseChinese() ? L"运行依赖安装后校验失败。"
+                                 : L"Runtime verification failed after installation.";
+    } while (false);
+
+    tempError.clear();
+    fs::remove_all(root, tempError);
+    return okay;
+}
+#endif
 
 #ifdef MIO_QOL_BUNDLE_RUNTIME
 struct BundledFile {
@@ -464,13 +926,9 @@ void InstallMod() {
         return;
     }
 #else
-    const auto missing = Missing(game);
-    if (!missing.empty()) {
-        std::wstring value = UseChinese()
-            ? L"无法安装，因为缺少以下运行依赖：\n\n"
-            : L"Installation cannot continue because these dependencies are missing:\n\n";
-        for (const auto& item : missing) value += L"• " + item + L"\n";
-        Message(value, true);
+    if (!InstallOfficialRuntime(game, error)) {
+        Message(error, true);
+        RefreshStatus();
         return;
     }
 #endif
@@ -528,8 +986,8 @@ void InstallMod() {
                 false);
 #else
         Message(UseChinese()
-                    ? L"MIO QoL Mod 1.3.0 安装成功。\n\n面板和护符说明会使用当前语言设置。"
-                    : L"MIO QoL Mod 1.3.0 was installed.\n\nThe panel and charm descriptions use the selected language setting.",
+                    ? L"MIO QoL Mod 1.3.1 安装成功。\n\n面板和护符说明会使用当前语言设置。"
+                    : L"MIO QoL Mod 1.3.1 was installed.\n\nThe panel and charm descriptions use the selected language setting.",
                 false);
 #endif
     }

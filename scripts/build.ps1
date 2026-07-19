@@ -57,5 +57,5 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "Built: $buildDirectory\mio-qol.dll"
 if ($Configuration -eq 'Release') {
-    Write-Host "Built: $buildDirectory\MIO-QoL-Installer-v1.3.0.exe"
+    Write-Host "Built: $buildDirectory\MIO-QoL-Installer-v1.3.1.exe"
 }

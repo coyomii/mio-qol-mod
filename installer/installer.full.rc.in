@@ -19,8 +19,8 @@ IDR_API_STRUCTS_JSON RCDATA "@INPUT_STRUCTS_PATH@"
 IDR_API_VARIABLES_JSON RCDATA "@INPUT_VARIABLES_PATH@"
 
 1 VERSIONINFO
- FILEVERSION 1,3,0,0
- PRODUCTVERSION 1,3,0,0
+ FILEVERSION 1,3,1,0
+ PRODUCTVERSION 1,3,1,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -37,11 +37,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "MIO QoL Mod contributors\0"
             VALUE "FileDescription", "MIO QoL Mod personal full installer\0"
-            VALUE "FileVersion", "1.3.0\0"
+            VALUE "FileVersion", "1.3.1\0"
             VALUE "InternalName", "mio-qol-personal-installer\0"
-            VALUE "OriginalFilename", "MIO-QoL-Personal-Full-Installer-v1.3.0.exe\0"
+            VALUE "OriginalFilename", "MIO-QoL-Personal-Full-Installer-v1.3.1.exe\0"
             VALUE "ProductName", "MIO QoL Mod Personal Full Installer\0"
-            VALUE "ProductVersion", "1.3.0\0"
+            VALUE "ProductVersion", "1.3.1\0"
         END
     END
     BLOCK "VarFileInfo"

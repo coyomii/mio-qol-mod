@@ -1,8 +1,154 @@
-# 功能实现说明
+# 技术文档：代码架构与实现细节
 
-本文只说明 MIO QoL Mod 的各项功能如何在游戏运行时实现。
+本文是 MIO QoL Mod 1.3.1 的完整技术说明，覆盖源码分层、DLL 加载、地址与签名验证、功能 Hook、配置持久化、双语界面、安装器、构建和发布。护符逐项数据与审核文本不在本文重复，分别见 [CHARMS.md](CHARMS.md) 和 [CHARM_TEXT_REVIEW.md](CHARM_TEXT_REVIEW.md)。
 
-## 总体方式
+## 设计边界
+
+- 目标平台：Windows x64，MIO 的指定游戏版本。
+- 修改范围：只修改当前游戏进程的调用结果、少量代码页即时字节和临时对象状态。
+- 持久化范围：只写入 modconfig/mio-qol/settings.ini；不修改存档、.gin 资源或 mio.exe。
+- 依赖：MIO Mod Loader 1.0.2、MIO Modding API 0.1.1、MinHook 1.3.4。
+- 失败原则：PE、RVA、入口签名、结构偏移或补丁原字节任一不匹配时，不启用任何 Hook。
+
+## 项目结构
+
+    mio-qol-mod/
+    ├─ src/
+    │  ├─ mod.cpp             DLL 入口、ModInit、初始化线程、隐藏 Loader 控制台
+    │  ├─ runtime.h/.cpp      原子功能状态、日志、错误信息、INI 读写和语言解析
+    │  ├─ game_hooks.h/.cpp   游戏 ABI、地址验证、15 个 Hook、3 个字节补丁、按键和面板
+    │  └─ charm_texts.h/.cpp  42 条已审核护符说明的静态双语查找表
+    ├─ installer/
+    │  ├─ installer.cpp       原生 Win32 双语安装器与在线/离线运行环境安装
+    │  ├─ *.rc.in             Mod 与私有运行环境资源模板
+    │  ├─ generate_*.cmake    构建时生成资源脚本
+    │  └─ installer.manifest  管理员权限、Per-Monitor V2 DPI 和长路径声明
+    ├─ scripts/
+    │  ├─ build.ps1           定位 Visual Studio、CMake、Ninja 并编译 x64
+    │  ├─ package.ps1         生成 dist 文件和 SHA256SUMS
+    │  └─ verify-game.ps1     离线校验游戏哈希、PE 信息和 31 个代码位置
+    ├─ docs/                  技术文档、护符数据、文本审核表
+    ├─ third_party/           带许可证的 MinHook 1.3.4 源码
+    ├─ CMakeLists.txt         Mod、公开安装器和私有完整安装器的构建图
+    ├─ mod.json               Loader 使用的 Mod 清单
+    └─ README.md              用户说明
+
+build、dist、.vcpkg-downloads 和 private-release 是生成物或私有材料，不属于公开 Git 历史。
+
+## 运行架构
+
+    MIO Mod Loader
+      -> 加载 mio-qol.dll
+      -> ModInit(id)
+      -> 隐藏 Loader 控制台并保存 Mod ID
+      -> 独立初始化线程
+          -> Runtime::LoadSettings()
+          -> GameHooks::Install()
+              -> 找到 mio.exe 与 mio-modding-api.dll
+              -> 校验 PE 时间戳和映像大小
+              -> 解析 API 的方法、静态变量和成员偏移
+              -> 校验 28 个函数入口与 3 个环境补丁字节
+              -> 校验关键结构偏移
+              -> 创建并一次性启用 15 个 MinHook
+              -> 按当前设置应用风力/冰面字节
+              -> Runtime::hooksReady = true
+
+DllMain 只记录模块句柄、切换运行标志并禁用线程通知，不在 Loader 锁内做地址扫描或 Hook。真正的初始化从 ModInit 创建的线程执行，避免在 DLL 入口中调用复杂系统或游戏逻辑。
+
+所有可切换状态都存放在 Runtime 命名空间的原子变量中。游戏逻辑 Hook、ImGui 帧 Hook 和设置保存可能处于不同调用点，使用原子变量可以避免普通数据竞争；Hook 安装错误字符串则由互斥锁保护。
+
+## Hook 与辅助函数分工
+
+15 个实际改写入口如下：
+
+| 入口 | 用途 |
+|---|---|
+| trinket_slot_cost | 护符槽位原值除以 5 |
+| Loca::try_translate、Loca::translate | 替换 42 条护符说明 |
+| mio_take_damage、mio_take_platform_damage | 取消受伤、伤害归零和平台恢复放行 |
+| update_jump | 无限二段跳与环境残留清理 |
+| update_hook、update_charge | 发夹、滑翔、贴墙三类能量消费归零 |
+| update_spider、mio_movement | 风力和冰面状态清理 |
+| Loot::spawn、spawn_death_coins_fx | 只放大战利品流程的最终金钱数量 |
+| Array<Combat_hit>::push | 只放大玩家来源的战斗命中 |
+| ImFontAtlas::Build | 简中字体注入 |
+| ImGui::Render | 数字键处理、面板绘制和设置保存 |
+
+另外 13 个经相同签名验证的游戏函数只作为绘图、字体、节点归属、伤害来源追踪或稳定点恢复的调用目标，不会安装跳板。风和冰使用 3 个单字节补丁；写入前后都验证原值或目标值，并用 VirtualProtect 临时开放代码页、FlushInstructionCache 刷新指令缓存。
+
+## 版本兼容与失败回滚
+
+当前支持版本的 mio.exe SHA-256 为：
+
+    D59F30BA32B4859E1118E063CFB160620ABEF8CA6DE8CE5748DA6EFA1D4212DC
+
+运行时先核对 PE 时间戳与 SizeOfImage，再要求 Modding API 返回的 RVA 等于本版本记录值，并比较每个目标入口前 16 字节。成员偏移也必须等于源码中验证过的值。三层校验通过后才调用 MH_Initialize、MH_CreateHook 和 MH_EnableHook。
+
+如果任一步失败，已经创建但尚未整体启用的 Hook 会被移除，hooksReady 保持为 false，日志和面板错误状态记录原因。这样游戏升级后不会把旧函数签名强行套到新代码上。scripts/verify-game.ps1 提供启动游戏前的等价静态检查。
+
+## 设置与语言
+
+配置文件位置：
+
+    MIO/modconfig/mio-qol/settings.ini
+
+features 段保存护符除以 5、取消受伤、伤害归零、无限二段跳、零能耗、两个倍率索引、风/冰开关和面板可见性；ui 段的 language 保存 auto、zh-CN 或 en-US。非法倍率索引会在加载时回到默认值。
+
+安装器选择语言时直接写同一配置项，因此安装器、游戏面板和护符说明使用同一语言来源。中文面板不携带字体文件，而是在游戏字体图集构建前从 Windows 字体目录选择可用简中字体并注册 24 px 字形。
+
+## 安装器架构
+
+安装器是静态 MSVC 运行库的原生 x64 Win32 单文件 EXE，资源中始终内嵌当前 mio-qol.dll 与 mod.json。它按以下顺序查找游戏：
+
+1. 安装器所在目录及其父目录；
+2. 当前工作目录；
+3. Steam 注册表路径和 libraryfolders.vdf 中的各个库；
+4. 用户在文件夹选择器中手动指定的目录。
+
+安装和卸载前都会枚举进程并拒绝在 mio.exe 运行时操作。安装 Mod 时先写同目录临时文件，再以 MoveFileEx 的替换与写穿标志提交；现有 DLL 备份为 .pre-installer.bak。卸载只删除 mods/mio-qol/mio-qol.dll 与 mod.json，保留设置、备份和 Loader/API。
+
+### 公开一键安装器
+
+公开安装器不在仓库或 Release 中重新分发上游二进制，但对用户仍是单文件一键安装：
+
+1. 对 Loader 和 API 的 6 个运行文件核对精确大小与 SHA-256。
+2. 若全部匹配，直接安装或更新本 Mod，不联网。
+3. 若缺失或不匹配，通过 WinHTTP 从 MIO-Modding 官方 GitHub Release 下载固定的 Loader 1.0.2 单文件和 API 0.1.1 ZIP。
+4. 下载后先校验 Release 文件 SHA-256；再用 Windows 自带的 System32/tar.exe 以隐藏、无控制台子进程解压 API。
+5. 对解出的 5 个 API 文件再次逐个校验。
+6. 将现有运行文件备份为 .pre-installer.bak，通过同目录临时文件提交；中途失败时恢复已经替换的文件。
+7. 最后重新校验完整运行环境，成功后才写入本 Mod。
+
+下载地址和哈希固定在 installer.cpp，不会接受服务器返回的任意版本。WinHTTP 会读取当前用户的系统代理；首次安装需要能访问 GitHub。该方式既满足新电脑点开即用，也不把上游无明确许可证声明的 Loader 二进制复制到本项目 Release。
+
+### 私有完全离线安装器
+
+配置 CMake 时开启 MIO_QOL_BUILD_PERSONAL_FULL_INSTALLER=ON，并把 MIO_QOL_RUNTIME_ROOT 指向已有完整运行环境，会额外构建 MIO-QoL-Personal-Full-Installer-v1.3.1.exe。该目标通过资源 ID 201–206 内嵌 Loader/API，完全离线安装；它只进入本地总备份，不进入 Git、GitHub 或公开 Release。
+
+## 构建与产物
+
+公开构建：
+
+    ./scripts/build.ps1 -Configuration Release
+    ./scripts/package.ps1
+
+主要输出：
+
+    build/release-vendored/mio-qol.dll
+    build/release-vendored/MIO-QoL-Installer-v1.3.1.exe
+    dist/mio-qol.dll
+    dist/MIO-QoL-Installer-v1.3.1.exe
+    dist/mod.json
+    dist/SHA256SUMS.txt
+
+私有离线目标的等价 CMake 配置为：
+
+    cmake -S . -B build/personal -G Ninja -DCMAKE_BUILD_TYPE=Release -DMIO_QOL_BUILD_PERSONAL_FULL_INSTALLER=ON -DMIO_QOL_RUNTIME_ROOT=private-release/runtime
+    cmake --build build/personal
+
+公开 Release ZIP 只放公开安装器和校验清单；安装器会在需要时取得官方依赖。项目总备份则包含 .git 历史、所有源码与文档、公开产物、私有离线安装器和它使用的运行环境快照，因此即使工作目录被清理也能完整恢复。
+
+## 功能实现总览
 
 Mod 使用 MinHook 在当前 `mio.exe` 进程中安装 15 个 Hook：护符槽位读取、两个本地化读取入口、普通战斗受伤、平台受伤、跳跃更新、发夹能量消费、统一能量更新、前置角色运动、玩家移动、战利品生成、母贝液滴特效生成、战斗命中入队、ImGui 字体图集构建和 ImGui 帧提交。另有 13 个经签名验证的游戏函数只用于绘图、字体选择、识别伤害来源或主动触发稳定点恢复，不会被改写。
 

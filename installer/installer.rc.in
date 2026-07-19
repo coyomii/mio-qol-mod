@@ -7,8 +7,8 @@ IDR_MOD_DLL RCDATA "@MOD_DLL_PATH@"
 IDR_MOD_JSON RCDATA "@MOD_JSON_PATH@"
 
 1 VERSIONINFO
- FILEVERSION 1,3,0,0
- PRODUCTVERSION 1,3,0,0
+ FILEVERSION 1,3,1,0
+ PRODUCTVERSION 1,3,1,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -25,11 +25,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "MIO QoL Mod contributors\0"
             VALUE "FileDescription", "MIO QoL Mod bilingual installer\0"
-            VALUE "FileVersion", "1.3.0\0"
+            VALUE "FileVersion", "1.3.1\0"
             VALUE "InternalName", "mio-qol-installer\0"
-            VALUE "OriginalFilename", "MIO-QoL-Installer-v1.3.0.exe\0"
+            VALUE "OriginalFilename", "MIO-QoL-Installer-v1.3.1.exe\0"
             VALUE "ProductName", "MIO QoL Mod\0"
-            VALUE "ProductVersion", "1.3.0\0"
+            VALUE "ProductVersion", "1.3.1\0"
         END
     END
     BLOCK "VarFileInfo"
