@@ -17,6 +17,7 @@ std::atomic_bool zeroEnergyCost = false;
 std::atomic_uint32_t outgoingDamageMultiplierIndex = 1;
 std::atomic_bool ignoreWind = false;
 std::atomic_bool ignoreIce = false;
+std::atomic_bool forceSelfAwarenessHud = true;
 std::atomic_uint32_t moneyMultiplierIndex = 0;
 std::atomic_bool overlayVisible = true;
 std::atomic_uint32_t uiLanguage =
@@ -171,6 +172,8 @@ void LoadSettings() {
                      std::memory_order_relaxed);
     ignoreIce.store(ReadBool(L"ignore_ice", false),
                     std::memory_order_relaxed);
+    forceSelfAwarenessHud.store(ReadBool(L"force_self_awareness_hud", true),
+                                std::memory_order_relaxed);
     std::uint32_t moneyIndex = ReadUInt(L"money_multiplier_index", 0);
     if (moneyIndex >= 7) {
         moneyIndex = 0;
@@ -199,6 +202,8 @@ void SaveSettings() {
               outgoingDamageMultiplierIndex.load(std::memory_order_relaxed));
     WriteBool(L"ignore_wind", ignoreWind.load(std::memory_order_relaxed));
     WriteBool(L"ignore_ice", ignoreIce.load(std::memory_order_relaxed));
+    WriteBool(L"force_self_awareness_hud",
+              forceSelfAwarenessHud.load(std::memory_order_relaxed));
     WriteUInt(L"money_multiplier_index",
               moneyMultiplierIndex.load(std::memory_order_relaxed));
     WriteBool(L"overlay_visible",

@@ -16,7 +16,7 @@
     ├─ src/
     │  ├─ mod.cpp             DLL 入口、ModInit、初始化线程、隐藏 Loader 控制台
     │  ├─ runtime.h/.cpp      原子功能状态、日志、错误信息、INI 读写和语言解析
-    │  ├─ game_hooks.h/.cpp   游戏 ABI、地址验证、15 个 Hook、3 个字节补丁、按键和面板
+    │  ├─ game_hooks.h/.cpp   游戏 ABI、地址验证、16 个 Hook、3 个字节补丁、按键和面板
     │  └─ charm_texts.h/.cpp  42 条已审核护符说明的静态双语查找表
     ├─ installer/
     │  ├─ installer.cpp       原生 Win32 双语安装器与在线/离线运行环境安装
@@ -49,7 +49,7 @@ build、dist、.vcpkg-downloads 和 private-release 是生成物或私有材料�
               -> 解析 API 的方法、静态变量和成员偏移
               -> 校验 28 个函数入口与 3 个环境补丁字节
               -> 校验关键结构偏移
-              -> 创建并一次性启用 15 个 MinHook
+              -> 创建并一次性启用 16 个 MinHook
               -> 按当前设置应用风力/冰面字节
               -> Runtime::hooksReady = true
 
@@ -59,11 +59,12 @@ DllMain 只记录模块句柄、切换运行标志并禁用线程通知，不在
 
 ## Hook 与辅助函数分工
 
-15 个实际改写入口如下：
+16 个实际改写入口如下：
 
 | 入口 | 用途 |
 |---|---|
 | trinket_slot_cost | 护符槽位原值除以 5 |
+| Mio::has_trinket | 自我意识（HUD）护符常驻 |
 | Loca::try_translate、Loca::translate | 替换 42 条护符说明 |
 | mio_take_damage、mio_take_platform_damage | 取消受伤、伤害归零和平台恢复放行 |
 | update_jump | 无限二段跳与环境残留清理 |
@@ -150,7 +151,7 @@ features 段保存护符除以 5、取消受伤、伤害归零、无限二段跳
 
 ## 功能实现总览
 
-Mod 使用 MinHook 在当前 `mio.exe` 进程中安装 15 个 Hook：护符槽位读取、两个本地化读取入口、普通战斗受伤、平台受伤、跳跃更新、发夹能量消费、统一能量更新、前置角色运动、玩家移动、战利品生成、母贝液滴特效生成、战斗命中入队、ImGui 字体图集构建和 ImGui 帧提交。另有 13 个经签名验证的游戏函数只用于绘图、字体选择、识别伤害来源或主动触发稳定点恢复，不会被改写。
+Mod 使用 MinHook 在当前 `mio.exe` 进程中安装 16 个 Hook：护符槽位读取、自我意识护符判定、两个本地化读取入口、普通战斗受伤、平台受伤、跳跃更新、发夹能量消费、统一能量更新、前置角色运动、玩家移动、战利品生成、母贝液滴特效生成、战斗命中入队、ImGui 字体图集构建和 ImGui 帧提交。另有 13 个经签名验证的游戏函数只用于绘图、字体选择、识别伤害来源或主动触发稳定点恢复，不会被改写。
 
 所有功能都只改变当前进程中的调用结果或临时状态，不重写游戏资源和存档。
 
@@ -159,6 +160,18 @@ Mod 使用 MinHook 在当前 `mio.exe` 进程中安装 15 个 Hook：护符槽�
 官方 Mod Loader 会为日志创建一个控制台窗口。`ModInit` 进入后，Mod 立即调用 `GetConsoleWindow()` 取得该窗口，并用 `ShowWindow(..., SW_HIDE)` 隐藏它。这里只隐藏窗口，不调用 `FreeConsole`、不关闭标准输出句柄，也不修改 Loader 文件，因此 Loader 与 Mod 的日志逻辑仍能继续工作。
 
 Loader 必须先完成一部分初始化才能加载本 DLL，所以控制台可能在启动早期短暂闪现；从本 Mod 获得执行权之后会保持隐藏。如果本 Mod 因缺失依赖而根本没有被加载，控制台也不会被它隐藏，便于查看启动错误。
+
+## 自我意识（`HUD`）护符常驻
+
+42 个护符中，`HUD`（简中「自我意识」）的唯一作用是启用屏幕上的玩家状态显示，不包含任何战斗数值。游戏把它和其他护符一样，通过 `Mio::has_trinket(String const&)` 查询 `Mio::Trinket::active_trinket_set` 决定是否生效。
+
+Mod 用 MinHook 改写 `Mio::has_trinket` 的返回值：先调用原函数，如果原函数已返回 `true` 就直接放行；否则只在被查询的 ID 恰好是 `HUD`、且功能开关开启时返回 `true`。其他 41 个 ID 的答案完全不变，因此装备、槽位计算、菜单排序和存档内容都不受影响。
+
+- 入口 RVA：`0x9CEAF0`，函数大小 43 字节。
+- 默认开启，`Ctrl+1` 切换，状态写入 `force_self_awareness_hud`。
+- 读取失败或该入口缺失时只停用这一项，其余 15 个 Hook 继续安装，避免因为一个新功能让整个 Mod 失效。
+
+这个入口与其余 28 个签名目标不同：当前构建还没有采集它的 16 字节入口签名。因此安装时只校验 Modding API 返回的 RVA、目标是否位于 `mio.exe` 映像内、内存可执行，并把入口前 16 字节打印到日志；PE 时间戳、映像大小以及其他 28 个已签名入口仍然锁定了受支持的 `mio.exe` 构建。后续取得该入口字节后，应把它升级为与其余目标相同的硬签名校验。
 
 ## 护符槽位消耗为原值的 1/5
 
@@ -323,7 +336,7 @@ Mod 拦截 `ImGui::Render()`，在游戏提交当前帧之前：
 - 风力最终速度门控的 1 个立即数字节，以及冰面材质掩码的 2 个立即数字节；
 - 全局 `game` 对象、`Mio`、`Mio::Loco::Ice`、`Mio::Loco::Fan`、`Combat_system`、`Combat_hit`、`Damage`、`Fighter` 和 `ImGuiViewport` 的关键偏移。
 
-任一项不一致时，15 个 Hook 和 3 个内部补丁都不会启用，避免游戏更新后继续执行旧地址。
+要求的 Hook 任一项不一致时，这些 Hook 和 3 个内部补丁都不会启用，避免游戏更新后继续执行旧地址。
 
 ## 建议阅读顺序
 
@@ -355,6 +368,7 @@ Runtime 中的状态全部是进程内原子变量。LoadSettings 在 Hook 安�
 | outgoingDamageMultiplierIndex | outgoing_damage_multiplier_index | 1 | 5 | 0..5 对应 0.5、1、1.5、2、3、5 倍 |
 | ignoreWind | ignore_wind | 0 | 6 | 风力字节门控和 Fan 状态清理 |
 | ignoreIce | ignore_ice | 0 | 7 | 两个冰面掩码和 Ice 状态清理 |
+| forceSelfAwarenessHud | force_self_awareness_hud | 1 | Ctrl+1 | `Mio::has_trinket("HUD")` 恒为真 |
 | moneyMultiplierIndex | money_multiplier_index | 0 | 8 | 0..6 对应 1、2、3、5、10、20、50 倍 |
 | overlayVisible | overlay_visible | 1 | 0 | 右上角面板显示状态 |
 | uiLanguage | ui/language | auto | 安装器 | auto、zh-CN 或 en-US |
@@ -420,11 +434,12 @@ DamageInfo 标志中，Harmless 是 0x02，Finisher 是 0x10。伤害归零会�
 
 源码中的完整签名字符串必须和当前 API 数据库完全一致。得到 RVA 后仍会要求它等于本版本记录的值，并比较入口前 16 字节。因此 API 数据库被换成别的版本时，不会仅因为名字相同就通过。
 
-15 个 Hook 的当前入口如下：
+16 个 Hook 的当前入口如下：
 
 | Hook 目标 | RVA |
 |---|---:|
 | trinket_slot_cost | 0x62D840 |
+| Mio::has_trinket | 0x9CEAF0 |
 | Loca::try_translate | 0x5B7470 |
 | Loca::translate | 0x5B7510 |
 | mio_take_damage | 0x9FA580 |

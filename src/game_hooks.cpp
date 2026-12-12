@@ -129,6 +129,7 @@ using GetVariableOffsetFn = std::uintptr_t (*)(const char* structure,
                                                const char* variable);
 
 using TrinketSlotCostFn = int(__fastcall*)(const GameString& trinket);
+using MioHasTrinketFn = bool(__fastcall*)(void* mio, const GameString& trinket);
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
 using LocaTranslateFn = GameString*(__fastcall*)(
@@ -187,6 +188,7 @@ using FindGlyphNoFallbackFn = const void*(__fastcall*)(
     const ImFont* font, std::uint16_t character);
 
 TrinketSlotCostFn g_originalTrinketSlotCost = nullptr;
+MioHasTrinketFn g_originalMioHasTrinket = nullptr;
 LocaTryTranslateFn g_originalLocaTryTranslate = nullptr;
 LocaTranslateFn g_originalLocaTranslate = nullptr;
 MioTakeDamageFn g_originalMioTakeDamage = nullptr;
@@ -250,9 +252,13 @@ constexpr ULONGLONG kStablePointHoldMilliseconds = 1500;
 constexpr std::uintptr_t kWindForceSkipImmediateRva = 0x9EC164;
 constexpr std::array<std::uintptr_t, 2> kIceSurfaceMaskImmediateRvas{
     0x9ECE70, 0x9ECE8B};
+constexpr std::uintptr_t kMioHasTrinketRva = 0x9CEAF0;
+constexpr char kSelfAwarenessTrinketId[] = "HUD";
 
 constexpr char kTrinketCostMethod[] =
     "int __cdecl trinket_slot_cost(struct String const &)";
+constexpr char kMioHasTrinketMethod[] =
+    "public: bool __cdecl Mio::has_trinket(struct String const &)";
 constexpr char kLocaTryTranslateMethod[] =
     "public: struct String * __cdecl Loca::try_translate(struct String const "
     "&)";
@@ -521,9 +527,10 @@ void HandleHotkeys() {
         return;
     }
 
+    const bool controlDown =
+        (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+
     if (g_panelKey.Pressed()) {
-        const bool controlDown =
-            (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         if (controlDown) {
             ToggleSetting(Runtime::reducedCharmCost,
                           "Reduced charm cost");
@@ -532,7 +539,12 @@ void HandleHotkeys() {
         }
     }
     if (g_noHitKey.Pressed()) {
-        ToggleSetting(Runtime::noHit, "No-hit");
+        if (controlDown) {
+            ToggleSetting(Runtime::forceSelfAwarenessHud,
+                          "Self-Awareness HUD");
+        } else {
+            ToggleSetting(Runtime::noHit, "No-hit");
+        }
     }
     if (g_zeroDamageKey.Pressed()) {
         ToggleSetting(Runtime::zeroDamage, "Zero damage");
@@ -715,7 +727,7 @@ void DrawPanel() {
 
     constexpr float margin = 16.0F;
     constexpr float desiredPanelWidth = 560.0F;
-    constexpr float panelHeight = 318.0F;
+    constexpr float panelHeight = 344.0F;
     const float panelWidth =
         (std::min)(desiredPanelWidth, workSize.x - (margin * 2.0F));
     if (panelWidth < 360.0F ||
@@ -837,8 +849,17 @@ void DrawPanel() {
             g_stablePointHoldProgress > 0.0F ? warningColor : disabledColor,
             line);
 
+    const bool forceSelfAwarenessHud =
+        Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed);
+    std::snprintf(line, sizeof(line),
+                  useChinese ? "Ctrl+1 自我意识血量面板常驻：%s"
+                             : "Ctrl+1  Self-Awareness HUD: %s",
+                  forceSelfAwarenessHud ? enabledLabel : disabledLabel);
+    addLine(276.0F,
+            forceSelfAwarenessHud ? enabledColor : disabledColor, line);
+
     if (noHit && zeroDamage) {
-        addLine(280.0F, warningColor,
+        addLine(306.0F, warningColor,
                 useChinese ? "提示：忽略受伤判定优先于战斗伤害为 0。"
                            : "Note: ignore hit detection takes priority over zero damage.");
     }
@@ -937,11 +958,81 @@ void* ResolveAndValidate(GetMethodOffsetFn getMethodOffset, HMODULE game,
     return address;
 }
 
+// Resolves a target that is validated by its exact build RVA and executable
+// memory only. Used for Mio::has_trinket, whose 16-byte entry signature has
+// not been captured for this build yet: the prologue is logged so the bytes
+// can be promoted to a hard signature later. PE timestamp, image size and the
+// other 28 signed entry points still pin the supported mio.exe build.
+std::uint8_t* ResolveEntryByRva(GetMethodOffsetFn getMethodOffset,
+                                HMODULE game, std::size_t imageSize,
+                                const char* method,
+                                std::uintptr_t expectedRva) {
+    const std::uintptr_t rva = getMethodOffset(method);
+    if (rva != expectedRva || rva > imageSize || 16 > imageSize - rva) {
+        Runtime::Log(std::string("Unsupported method RVA for: ") + method);
+        return nullptr;
+    }
+
+    auto* address = reinterpret_cast<std::uint8_t*>(game) + rva;
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info) ||
+        info.State != MEM_COMMIT || info.AllocationBase != game ||
+        (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
+        Runtime::Log(std::string("Invalid method memory for: ") + method);
+        return nullptr;
+    }
+    const auto* regionEnd = static_cast<const std::uint8_t*>(info.BaseAddress) +
+                            info.RegionSize;
+    if (address + 16 > regionEnd) {
+        Runtime::Log(std::string("Method entry crosses a memory region: ") +
+                     method);
+        return nullptr;
+    }
+    const DWORD protection = info.Protect & 0xFF;
+    const bool executable = protection == PAGE_EXECUTE ||
+                            protection == PAGE_EXECUTE_READ ||
+                            protection == PAGE_EXECUTE_READWRITE ||
+                            protection == PAGE_EXECUTE_WRITECOPY;
+    if (!executable) {
+        Runtime::Log(std::string("Method entry is not executable: ") +
+                     method);
+        return nullptr;
+    }
+
+    std::string prologue;
+    prologue.reserve(48);
+    char byte[4]{};
+    for (int index = 0; index < 16; ++index) {
+        std::snprintf(byte, sizeof(byte), "%02X ", address[index]);
+        prologue += byte;
+    }
+    Runtime::Log(std::string("Entry prologue for ") + method + ": " +
+                 prologue);
+    return address;
+}
+
 int __fastcall HookTrinketSlotCost(const GameString& trinket) {
     const int originalCost = g_originalTrinketSlotCost(trinket);
     return Runtime::reducedCharmCost.load(std::memory_order_relaxed)
                ? originalCost / 5
                : originalCost;
+}
+
+bool IsSelfAwarenessTrinketId(const GameString& trinket) {
+    return trinket.data != nullptr && trinket.size == 3 &&
+           std::memcmp(trinket.data, kSelfAwarenessTrinketId, 3) == 0;
+}
+
+// Mio::has_trinket is the single boolean gate every trinket effect reads from
+// Mio::Trinket::active_trinket_set. Reporting the Self-Awareness id (HUD) as
+// active keeps the player status HUD on screen without spending a loadout
+// slot, while every other id keeps its vanilla answer.
+bool __fastcall HookMioHasTrinket(void* mio, const GameString& trinket) {
+    if (g_originalMioHasTrinket(mio, trinket)) {
+        return true;
+    }
+    return Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed) &&
+           IsSelfAwarenessTrinketId(trinket);
 }
 
 GameString* FindCharmDescriptionReplacement(const GameString& key) {
@@ -1444,6 +1535,13 @@ bool Install() {
         std::array<std::uint8_t, 16>{0x0F, 0xB7, 0xC2, 0x48, 0x63, 0x51,
                                      0x18, 0x48, 0x39, 0xD0, 0x73, 0x22,
                                      0x48, 0x8B, 0x51, 0x20});
+    const auto hasTrinketTarget =
+        ResolveEntryByRva(getMethodOffset, game, imageSize,
+                          kMioHasTrinketMethod, kMioHasTrinketRva);
+    if (hasTrinketTarget == nullptr) {
+        Runtime::Log("Self-Awareness HUD force is unavailable on this build; "
+                     "the remaining hooks stay enabled.");
+    }
 
     if (trinketTarget == nullptr || locaTryTranslateTarget == nullptr ||
         locaTranslateTarget == nullptr || damageTarget == nullptr ||
@@ -1657,6 +1755,15 @@ bool Install() {
         return false;
     }
 
+    if (hasTrinketTarget != nullptr &&
+        !CreateHook(hasTrinketTarget,
+                    reinterpret_cast<void*>(HookMioHasTrinket),
+                    reinterpret_cast<void**>(&g_originalMioHasTrinket),
+                    created)) {
+        Runtime::Log("Self-Awareness HUD hook could not be created; "
+                     "the remaining hooks stay enabled.");
+    }
+
     status = EnableHooks(created);
     if (status != MH_OK) {
         RemoveHooks(created);
@@ -1679,7 +1786,7 @@ bool Install() {
                   "infinite double jump, zero energy cost for hook/glide/wall, "
                   "outgoing damage, early wind/ice immunity, money multiplier, "
                   "stable-point return, 42 localized charm descriptions, "
-                  "Chinese font atlas, and UI.");
+                  "Self-Awareness HUD, Chinese font atlas, and UI.");
     return true;
 }
 

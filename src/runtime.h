@@ -25,6 +25,7 @@ extern std::atomic_bool zeroEnergyCost;
 extern std::atomic_uint32_t outgoingDamageMultiplierIndex;
 extern std::atomic_bool ignoreWind;
 extern std::atomic_bool ignoreIce;
+extern std::atomic_bool forceSelfAwarenessHud;
 extern std::atomic_uint32_t moneyMultiplierIndex;
 extern std::atomic_bool overlayVisible;
 extern std::atomic_uint32_t uiLanguage;
