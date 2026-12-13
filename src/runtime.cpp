@@ -1,6 +1,7 @@
 #include "runtime.h"
 
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 
@@ -135,6 +136,34 @@ void Log(const char* message) {
 
 void Log(const std::string& message) {
     Log(message.c_str());
+}
+
+// Temporary diagnostic sink: a small, self-capped text log next to settings.ini
+// so a HUD verification run can be inspected without attaching to the console.
+// Uses the Win32 file API only, so it builds with both MSVC and MinGW.
+void AppendDiagnostic(const char* message) {
+    static std::atomic_int written{0};
+    if (message == nullptr || written.load(std::memory_order_relaxed) >= 400) {
+        return;
+    }
+    written.fetch_add(1, std::memory_order_relaxed);
+
+    const auto path = SettingsPath().parent_path() / L"diagnostic.log";
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+
+    const HANDLE file = CreateFileW(
+        path.c_str(), FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    DWORD writtenBytes = 0;
+    const DWORD length = static_cast<DWORD>(std::strlen(message));
+    WriteFile(file, message, length, &writtenBytes, nullptr);
+    WriteFile(file, "\n", 1, &writtenBytes, nullptr);
+    CloseHandle(file);
 }
 
 void SetHookError(std::wstring message) {

@@ -16,7 +16,7 @@
     ├─ src/
     │  ├─ mod.cpp             DLL 入口、ModInit、初始化线程、隐藏 Loader 控制台
     │  ├─ runtime.h/.cpp      原子功能状态、日志、错误信息、INI 读写和语言解析
-    │  ├─ game_hooks.h/.cpp   游戏 ABI、地址验证、16 个 Hook、3 个字节补丁、按键和面板
+    │  ├─ game_hooks.h/.cpp   游戏 ABI、地址验证、17 个 Hook、3 个字节补丁、按键和面板
     │  └─ charm_texts.h/.cpp  42 条已审核护符说明的静态双语查找表
     ├─ installer/
     │  ├─ installer.cpp       原生 Win32 双语安装器与在线/离线运行环境安装
@@ -59,12 +59,12 @@ DllMain 只记录模块句柄、切换运行标志并禁用线程通知，不在
 
 ## Hook 与辅助函数分工
 
-16 个实际改写入口如下：
+17 个实际改写入口如下：
 
 | 入口 | 用途 |
 |---|---|
 | trinket_slot_cost | 护符槽位原值除以 5 |
-| Mio::has_trinket | 自我意识（HUD）护符常驻 |
+| Mio::has_trinket / Mio::has_trinket_equiped | 自我意识（HUD）护符常驻 |
 | Loca::try_translate、Loca::translate | 替换 42 条护符说明 |
 | mio_take_damage、mio_take_platform_damage | 取消受伤、伤害归零和平台恢复放行 |
 | update_jump | 无限二段跳与环境残留清理 |
@@ -151,7 +151,7 @@ features 段保存护符除以 5、取消受伤、伤害归零、无限二段跳
 
 ## 功能实现总览
 
-Mod 使用 MinHook 在当前 `mio.exe` 进程中安装 16 个 Hook：护符槽位读取、自我意识护符判定、两个本地化读取入口、普通战斗受伤、平台受伤、跳跃更新、发夹能量消费、统一能量更新、前置角色运动、玩家移动、战利品生成、母贝液滴特效生成、战斗命中入队、ImGui 字体图集构建和 ImGui 帧提交。另有 13 个经签名验证的游戏函数只用于绘图、字体选择、识别伤害来源或主动触发稳定点恢复，不会被改写。
+Mod 使用 MinHook 在当前 `mio.exe` 进程中安装 16 个 Hook：护符槽位读取、自我意识护符判定（两条查询路径）、两个本地化读取入口、普通战斗受伤、平台受伤、跳跃更新、发夹能量消费、统一能量更新、前置角色运动、玩家移动、战利品生成、母贝液滴特效生成、战斗命中入队、ImGui 字体图集构建和 ImGui 帧提交。另有 13 个经签名验证的游戏函数只用于绘图、字体选择、识别伤害来源或主动触发稳定点恢复，不会被改写。
 
 所有功能都只改变当前进程中的调用结果或临时状态，不重写游戏资源和存档。
 
@@ -163,15 +163,35 @@ Loader 必须先完成一部分初始化才能加载本 DLL，所以控制台可
 
 ## 自我意识（`HUD`）护符常驻
 
-42 个护符中，`HUD`（简中「自我意识」）的唯一作用是启用屏幕上的玩家状态显示，不包含任何战斗数值。游戏把它和其他护符一样，通过 `Mio::has_trinket(String const&)` 查询 `Mio::Trinket::active_trinket_set` 决定是否生效。
+42 个护符中，`HUD`（简中「自我意识」）的唯一作用是启用屏幕上的玩家状态显示（生命、防护层、能量），不包含任何战斗数值。
 
-Mod 用 MinHook 改写 `Mio::has_trinket` 的返回值：先调用原函数，如果原函数已返回 `true` 就直接放行；否则只在被查询的 ID 恰好是 `HUD`、且功能开关开启时返回 `true`。其他 41 个 ID 的答案完全不变，因此装备、槽位计算、菜单排序和存档内容都不受影响。
+游戏里有两条互不相同的护符查询路径，必须区分：
 
-- 入口 RVA：`0x9CEAF0`，函数大小 43 字节。
+| 入口 | 真实 RVA | 查询对象 | 传入 ID |
+|---|---:|---|---|
+| `Mio::has_trinket` | `0x9CFAF0` | `Mio::Trinket::active_trinket_set` | 裸 ID，如 `HUD` |
+| `Mio::has_trinket_equiped` | `0x9E1130` | 已装备列表 | 带前缀，如 `TRINKET:HUD` |
+
+HUD 的显隐由第二条决定。`Game::update_camera` 每帧执行：
+
+```text
+rdi = mio->has_trinket_equiped("TRINKET:HUD")   ; 0x9E1130
+rax = [game + 0x25118]                          ; game.hud (TNode<Hud>)
+rax = [rax + 0x78]                              ; Hud*
+xmm5 = rdi ? 1.0 : 0.0
+xmm5 += [rax + 0x10]                            ; 向目标平滑
+[rax + 0x10] = clamp(xmm5, 0.0, 1.0)            ; Hud::opacity
+```
+
+因此 Mod 同时改写两条查询路径：先调用原函数，原函数已返回 `true` 时直接放行；否则只在被查询的 ID 恰好是 `HUD` / `TRINKET:HUD` 且开关开启时返回 `true`。其余 41 个护符的答案完全不变，也不会往装备列表里插入任何东西，所以槽位计算、菜单和存档都保持原样。
+
+- 入口 RVA：`Mio::has_trinket` = `0x9CFAF0`（43 字节）、`Mio::has_trinket_equiped` = `0x9E1130`（123 字节）。
+- 两个入口都使用 16 字节硬签名校验，与其余目标同等强度。
 - 默认开启，`Ctrl+1` 切换，状态写入 `force_self_awareness_hud`。
-- 读取失败或该入口缺失时只停用这一项，其余 15 个 Hook 继续安装，避免因为一个新功能让整个 Mod 失效。
+- 任一入口缺失或签名不符时只停用这一项，其余 Hook 继续安装。
+- 启动后约 10 秒内会向 `modconfig/mio-qol/diagnostic.log` 写 20 行采样（`hooksReady`、两个 Hook 是否安装、强制命中次数、`Hud::opacity`），用于验证效果；不需要可删除该文件，最多写 400 行。
 
-这个入口与其余 28 个签名目标不同：当前构建还没有采集它的 16 字节入口签名。因此安装时只校验 Modding API 返回的 RVA、目标是否位于 `mio.exe` 映像内、内存可执行，并把入口前 16 字节打印到日志；PE 时间戳、映像大小以及其他 28 个已签名入口仍然锁定了受支持的 `mio.exe` 构建。后续取得该入口字节后，应把它升级为与其余目标相同的硬签名校验。
+**注意**：Modding API 的 `methods.json` 中 `address` 字段比真实 RVA 小 `0x1000`（例如 `trinket_slot_cost` 记录为 `0x62C840`，实际是 `0x62D840`）。本项目常量一律使用真实 RVA，不能直接照抄 JSON。
 
 ## 护符槽位消耗为原值的 1/5
 
@@ -368,7 +388,7 @@ Runtime 中的状态全部是进程内原子变量。LoadSettings 在 Hook 安�
 | outgoingDamageMultiplierIndex | outgoing_damage_multiplier_index | 1 | 5 | 0..5 对应 0.5、1、1.5、2、3、5 倍 |
 | ignoreWind | ignore_wind | 0 | 6 | 风力字节门控和 Fan 状态清理 |
 | ignoreIce | ignore_ice | 0 | 7 | 两个冰面掩码和 Ice 状态清理 |
-| forceSelfAwarenessHud | force_self_awareness_hud | 1 | Ctrl+1 | `Mio::has_trinket("HUD")` 恒为真 |
+| forceSelfAwarenessHud | force_self_awareness_hud | 1 | Ctrl+1 | `has_trinket("HUD")` 与 `has_trinket_equiped("TRINKET:HUD")` 恒为真 |
 | moneyMultiplierIndex | money_multiplier_index | 0 | 8 | 0..6 对应 1、2、3、5、10、20、50 倍 |
 | overlayVisible | overlay_visible | 1 | 0 | 右上角面板显示状态 |
 | uiLanguage | ui/language | auto | 安装器 | auto、zh-CN 或 en-US |
@@ -434,12 +454,13 @@ DamageInfo 标志中，Harmless 是 0x02，Finisher 是 0x10。伤害归零会�
 
 源码中的完整签名字符串必须和当前 API 数据库完全一致。得到 RVA 后仍会要求它等于本版本记录的值，并比较入口前 16 字节。因此 API 数据库被换成别的版本时，不会仅因为名字相同就通过。
 
-16 个 Hook 的当前入口如下：
+17 个 Hook 的当前入口如下：
 
 | Hook 目标 | RVA |
 |---|---:|
 | trinket_slot_cost | 0x62D840 |
-| Mio::has_trinket | 0x9CEAF0 |
+| Mio::has_trinket | 0x9CFAF0 |
+| Mio::has_trinket_equiped | 0x9E1130 |
 | Loca::try_translate | 0x5B7470 |
 | Loca::translate | 0x5B7510 |
 | mio_take_damage | 0x9FA580 |

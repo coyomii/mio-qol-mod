@@ -36,6 +36,8 @@ const char* ModId();
 void Log(const char* message);
 void Log(const std::string& message);
 
+void AppendDiagnostic(const char* message);
+
 void SetHookError(std::wstring message);
 std::wstring HookError();
 

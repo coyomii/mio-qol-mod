@@ -8,6 +8,8 @@
    - 建议简中：按 `<icon><Btn_parry></icon>` 闪避攻击的时机从 20 帧增加到 28 帧；与「非完美聚焦」同装时为 18 帧，以 1 秒 60 帧为基准。
 - 强制常驻「自我意识 / Self-Awareness」（内部 ID `HUD`）：不占用调整元件栏位，也会在屏幕上显示秘奥的生命、防护层与能量等状态。默认开启。
 
+  游戏用两条查询路径判断护符：`Mio::has_trinket`（查找 `active_trinket_set`，裸 ID）和 `Mio::has_trinket_equiped`（查找已装备列表，ID 形如 `TRINKET:HUD`）。HUD 的淡入淡出由 `Game::update_camera` 读取后者后写入 `Hud::opacity` 决定，所以本 Mod 同时改写这两条路径。
+
 游戏内数字按键效果
 - `Ctrl+0` ：将所有护符槽位消耗变为原本的1/5，默认常驻开启。
 - `Ctrl+1` ：切换「自我意识」血量面板常驻（不装备该护符也显示），默认开启。

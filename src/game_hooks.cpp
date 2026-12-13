@@ -130,6 +130,8 @@ using GetVariableOffsetFn = std::uintptr_t (*)(const char* structure,
 
 using TrinketSlotCostFn = int(__fastcall*)(const GameString& trinket);
 using MioHasTrinketFn = bool(__fastcall*)(void* mio, const GameString& trinket);
+using MioHasTrinketEquipedFn = bool(__fastcall*)(void* mio,
+                                                 const GameString& trinket);
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
 using LocaTranslateFn = GameString*(__fastcall*)(
@@ -189,6 +191,8 @@ using FindGlyphNoFallbackFn = const void*(__fastcall*)(
 
 TrinketSlotCostFn g_originalTrinketSlotCost = nullptr;
 MioHasTrinketFn g_originalMioHasTrinket = nullptr;
+MioHasTrinketEquipedFn g_originalMioHasTrinketEquiped = nullptr;
+std::atomic_uint32_t g_hudQueryHits = 0;
 LocaTryTranslateFn g_originalLocaTryTranslate = nullptr;
 LocaTranslateFn g_originalLocaTranslate = nullptr;
 MioTakeDamageFn g_originalMioTakeDamage = nullptr;
@@ -252,13 +256,26 @@ constexpr ULONGLONG kStablePointHoldMilliseconds = 1500;
 constexpr std::uintptr_t kWindForceSkipImmediateRva = 0x9EC164;
 constexpr std::array<std::uintptr_t, 2> kIceSurfaceMaskImmediateRvas{
     0x9ECE70, 0x9ECE8B};
-constexpr std::uintptr_t kMioHasTrinketRva = 0x9CEAF0;
+// The engine keeps two separate trinket queries:
+//   Mio::has_trinket        -> Mio::Trinket::active_trinket_set (bare id, e.g. "HUD")
+//   Mio::has_trinket_equiped-> equipped list (ids are prefixed, "TRINKET:HUD")
+// Game::update_camera drives Hud::opacity from has_trinket_equiped("TRINKET:HUD"),
+// so that is the entry that actually decides whether the status HUD is drawn.
+constexpr std::uintptr_t kMioHasTrinketRva = 0x9CFAF0;
+constexpr std::uintptr_t kMioHasTrinketEquipedRva = 0x9E1130;
 constexpr char kSelfAwarenessTrinketId[] = "HUD";
+constexpr char kSelfAwarenessEquippedTrinketId[] = "TRINKET:HUD";
+constexpr std::uintptr_t kGameRva = 0x10EFBF0;
+constexpr std::size_t kGameHudOffset = 0x25118;
+constexpr std::size_t kHudNodePayloadOffset = 0x78;
+constexpr std::size_t kHudOpacityOffset = 0x10;
 
 constexpr char kTrinketCostMethod[] =
     "int __cdecl trinket_slot_cost(struct String const &)";
 constexpr char kMioHasTrinketMethod[] =
     "public: bool __cdecl Mio::has_trinket(struct String const &)";
+constexpr char kMioHasTrinketEquipedMethod[] =
+    "public: bool __cdecl Mio::has_trinket_equiped(struct String const &)";
 constexpr char kLocaTryTranslateMethod[] =
     "public: struct String * __cdecl Loca::try_translate(struct String const "
     "&)";
@@ -374,6 +391,7 @@ thread_local std::uint32_t g_lootSpawnDepth = 0;
 void TriggerStablePointReturn();
 void ClearIgnoredEnvironmentState(void* mio);
 bool UpdateEnvironmentCodePatches();
+void LogDiagnostics();
 
 constexpr float kChinesePanelFontSize = 24.0F;
 
@@ -868,6 +886,7 @@ void DrawPanel() {
 void HookImGuiRender() {
     HandleHotkeys();
     DrawPanel();
+    LogDiagnostics();
     g_originalImGuiRender();
 }
 
@@ -958,59 +977,6 @@ void* ResolveAndValidate(GetMethodOffsetFn getMethodOffset, HMODULE game,
     return address;
 }
 
-// Resolves a target that is validated by its exact build RVA and executable
-// memory only. Used for Mio::has_trinket, whose 16-byte entry signature has
-// not been captured for this build yet: the prologue is logged so the bytes
-// can be promoted to a hard signature later. PE timestamp, image size and the
-// other 28 signed entry points still pin the supported mio.exe build.
-std::uint8_t* ResolveEntryByRva(GetMethodOffsetFn getMethodOffset,
-                                HMODULE game, std::size_t imageSize,
-                                const char* method,
-                                std::uintptr_t expectedRva) {
-    const std::uintptr_t rva = getMethodOffset(method);
-    if (rva != expectedRva || rva > imageSize || 16 > imageSize - rva) {
-        Runtime::Log(std::string("Unsupported method RVA for: ") + method);
-        return nullptr;
-    }
-
-    auto* address = reinterpret_cast<std::uint8_t*>(game) + rva;
-    MEMORY_BASIC_INFORMATION info{};
-    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info) ||
-        info.State != MEM_COMMIT || info.AllocationBase != game ||
-        (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
-        Runtime::Log(std::string("Invalid method memory for: ") + method);
-        return nullptr;
-    }
-    const auto* regionEnd = static_cast<const std::uint8_t*>(info.BaseAddress) +
-                            info.RegionSize;
-    if (address + 16 > regionEnd) {
-        Runtime::Log(std::string("Method entry crosses a memory region: ") +
-                     method);
-        return nullptr;
-    }
-    const DWORD protection = info.Protect & 0xFF;
-    const bool executable = protection == PAGE_EXECUTE ||
-                            protection == PAGE_EXECUTE_READ ||
-                            protection == PAGE_EXECUTE_READWRITE ||
-                            protection == PAGE_EXECUTE_WRITECOPY;
-    if (!executable) {
-        Runtime::Log(std::string("Method entry is not executable: ") +
-                     method);
-        return nullptr;
-    }
-
-    std::string prologue;
-    prologue.reserve(48);
-    char byte[4]{};
-    for (int index = 0; index < 16; ++index) {
-        std::snprintf(byte, sizeof(byte), "%02X ", address[index]);
-        prologue += byte;
-    }
-    Runtime::Log(std::string("Entry prologue for ") + method + ": " +
-                 prologue);
-    return address;
-}
-
 int __fastcall HookTrinketSlotCost(const GameString& trinket) {
     const int originalCost = g_originalTrinketSlotCost(trinket);
     return Runtime::reducedCharmCost.load(std::memory_order_relaxed)
@@ -1018,21 +984,92 @@ int __fastcall HookTrinketSlotCost(const GameString& trinket) {
                : originalCost;
 }
 
-bool IsSelfAwarenessTrinketId(const GameString& trinket) {
-    return trinket.data != nullptr && trinket.size == 3 &&
-           std::memcmp(trinket.data, kSelfAwarenessTrinketId, 3) == 0;
+bool MatchesTrinketId(const GameString& trinket, const char* id,
+                      std::uint32_t length) {
+    return trinket.data != nullptr && trinket.size == length &&
+           std::memcmp(trinket.data, id, length) == 0;
 }
 
-// Mio::has_trinket is the single boolean gate every trinket effect reads from
-// Mio::Trinket::active_trinket_set. Reporting the Self-Awareness id (HUD) as
-// active keeps the player status HUD on screen without spending a loadout
-// slot, while every other id keeps its vanilla answer.
+bool ForceSelfAwarenessHud() {
+    return Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed);
+}
+
+// Both question paths are answered, so every consumer of "is the HUD trinket
+// present" sees the same answer: the active-set query (bare id) and the
+// equipped query (prefixed id, the one Game::update_camera uses to fade
+// Hud::opacity in). No other trinket id is affected and nothing is added to the
+// loadout, so slot counts, menus and saves keep their vanilla values.
 bool __fastcall HookMioHasTrinket(void* mio, const GameString& trinket) {
     if (g_originalMioHasTrinket(mio, trinket)) {
         return true;
     }
-    return Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed) &&
-           IsSelfAwarenessTrinketId(trinket);
+    if (ForceSelfAwarenessHud() &&
+        MatchesTrinketId(trinket, kSelfAwarenessTrinketId, 3)) {
+        g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
+bool __fastcall HookMioHasTrinketEquiped(void* mio, const GameString& trinket) {
+    if (g_originalMioHasTrinketEquiped(mio, trinket)) {
+        return true;
+    }
+    if (ForceSelfAwarenessHud() &&
+        MatchesTrinketId(trinket, kSelfAwarenessEquippedTrinketId, 11)) {
+        g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
+// Reads Hud::opacity through the same chain Game::update_camera uses:
+// game -> game.hud (TNode<Hud>) -> payload at +0x78 -> float at +0x10.
+float CurrentHudOpacity() {
+    HMODULE game = GetModuleHandleW(nullptr);
+    if (game == nullptr) {
+        return -1.0F;
+    }
+    const auto* gameBytes = reinterpret_cast<const std::uint8_t*>(game) + kGameRva;
+    void* const hudNode =
+        *reinterpret_cast<void* const*>(gameBytes + kGameHudOffset);
+    if (hudNode == nullptr) {
+        return -1.0F;
+    }
+    void* const hud = *reinterpret_cast<void* const*>(
+        static_cast<const std::uint8_t*>(hudNode) + kHudNodePayloadOffset);
+    if (hud == nullptr) {
+        return -1.0F;
+    }
+    const float opacity = *reinterpret_cast<const float*>(
+        static_cast<const std::uint8_t*>(hud) + kHudOpacityOffset);
+    if (!std::isfinite(opacity) || opacity < -1.0F || opacity > 4.0F) {
+        return -1.0F;
+    }
+    return opacity;
+}
+
+// Sample the HUD state for the first ~10 s so a failed test can be diagnosed
+// from modconfig/mio-qol/diagnostic.log instead of another blind rebuild.
+void LogDiagnostics() {
+    static std::uint32_t frame = 0;
+    static std::uint32_t samples = 0;
+    if (samples >= 20 || (++frame % 30) != 0) {
+        return;
+    }
+    ++samples;
+    char line[256]{};
+    std::snprintf(line, sizeof(line),
+                  "diag sample=%u hooksReady=%d hasTrinket=%d hasTrinketEquiped=%d "
+                  "forceHud=%d forcedHits=%u hudOpacity=%.3f",
+                  samples,
+                  Runtime::hooksReady.load(std::memory_order_relaxed) ? 1 : 0,
+                  g_originalMioHasTrinket != nullptr ? 1 : 0,
+                  g_originalMioHasTrinketEquiped != nullptr ? 1 : 0,
+                  ForceSelfAwarenessHud() ? 1 : 0,
+                  g_hudQueryHits.load(std::memory_order_relaxed),
+                  static_cast<double>(CurrentHudOpacity()));
+    Runtime::AppendDiagnostic(line);
 }
 
 GameString* FindCharmDescriptionReplacement(const GameString& key) {
@@ -1535,10 +1572,20 @@ bool Install() {
         std::array<std::uint8_t, 16>{0x0F, 0xB7, 0xC2, 0x48, 0x63, 0x51,
                                      0x18, 0x48, 0x39, 0xD0, 0x73, 0x22,
                                      0x48, 0x8B, 0x51, 0x20});
-    const auto hasTrinketTarget =
-        ResolveEntryByRva(getMethodOffset, game, imageSize,
-                          kMioHasTrinketMethod, kMioHasTrinketRva);
-    if (hasTrinketTarget == nullptr) {
+    const auto hasTrinketTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kMioHasTrinketMethod,
+        kMioHasTrinketRva,
+        std::array<std::uint8_t, 16>{0x48, 0x83, 0xEC, 0x28, 0x83, 0xB9,
+                                     0xA0, 0x29, 0x02, 0x00, 0x00, 0x74,
+                                     0x17, 0x48, 0x81, 0xC1});
+    const auto hasTrinketEquipedTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kMioHasTrinketEquipedMethod,
+        kMioHasTrinketEquipedRva,
+        std::array<std::uint8_t, 16>{0x48, 0x83, 0xEC, 0x28, 0x83, 0x7A,
+                                     0x08, 0x08, 0x72, 0x49, 0x48, 0x8B,
+                                     0x02, 0x48, 0xB9, 0x54});
+    if (hasTrinketTarget == nullptr ||
+        hasTrinketEquipedTarget == nullptr) {
         Runtime::Log("Self-Awareness HUD force is unavailable on this build; "
                      "the remaining hooks stay enabled.");
     }
@@ -1760,8 +1807,16 @@ bool Install() {
                     reinterpret_cast<void*>(HookMioHasTrinket),
                     reinterpret_cast<void**>(&g_originalMioHasTrinket),
                     created)) {
-        Runtime::Log("Self-Awareness HUD hook could not be created; "
-                     "the remaining hooks stay enabled.");
+        Runtime::Log("Self-Awareness HUD (active set) hook could not be "
+                     "created; the remaining hooks stay enabled.");
+    }
+    if (hasTrinketEquipedTarget != nullptr &&
+        !CreateHook(hasTrinketEquipedTarget,
+                    reinterpret_cast<void*>(HookMioHasTrinketEquiped),
+                    reinterpret_cast<void**>(&g_originalMioHasTrinketEquiped),
+                    created)) {
+        Runtime::Log("Self-Awareness HUD (equipped) hook could not be "
+                     "created; the remaining hooks stay enabled.");
     }
 
     status = EnableHooks(created);
@@ -1786,7 +1841,8 @@ bool Install() {
                   "infinite double jump, zero energy cost for hook/glide/wall, "
                   "outgoing damage, early wind/ice immunity, money multiplier, "
                   "stable-point return, 42 localized charm descriptions, "
-                  "Self-Awareness HUD, Chinese font atlas, and UI.");
+                  "Self-Awareness HUD (active set + equipped), Chinese font "
+                  "atlas, and UI.");
     return true;
 }
 
