@@ -222,15 +222,16 @@ bool Game::reveal_explored_fog_of_war() {
 
 | 字段 | 偏移 | 本 Mod 映射 |
 |---|---|---|
-| `open_trinkets_now` | `Game+0x27238` | `Ctrl+4` |
-| `open_travel_now` | `Game+0x2723B` | `Ctrl+3` |
+| `open_trinkets_now` | `Game+0x27238` | 无（见下） |
+| `open_travel_now` | `Game+0x2723B` | 无（见下） |
 
-按键时 `RequestGameMenu()` 仅把对应字节写 `true`，不 Hook、不改流程。偏移在 `Install()` 里用 `GetVariableOffset` 校验，不匹配就停用并写日志。
+**实测结论：置位 `open_travel_now` 会导致游戏闪退，相关按键已撤除。**
+静态复核：这两个字节在 `.text` 中只有 `Game::Game()` 与拷贝构造各一处引用，没有任何消费点；调谐处开菜单走的是 `Game.current_menu` / `Game.next_menu`（`Game::Kind_menu`）状态机。要安全复现必须解出该枚举并补齐前置条件，未验证前不再启用。
 
 长按 `9` 的稳定点恢复原本只消耗 1 层护盾。本 Mod 在调用 `mio_take_platform_damage(Mio*, Node2*)` 之前，把 `Mio::Life::shield_points`（`Mio+0x784`）与 `additional_shields`（`Mio+0x790`）清零，使同一条恢复路径带着 0 层护盾重生。
 偏移同样通过 `GetVariableOffset("Mio","life")` / `("Mio::Life","shield_points")` / `("Mio::Life","additional_shields")` 校验（期望 `0x520` / `0x264` / `0x270`），不匹配则保留原版"只扣 1 层"的行为。
 
-面板为两列布局：左列 `1`–`9`，右列 `Ctrl+0`–`Ctrl+4`；窗口逻辑宽度 `< 640` 时自动回退单列。
+面板为两列布局：左列 `1`–`9`，右列 `Ctrl+0`–`Ctrl+2`。列宽按每行文本估算（CJK 记 15、ASCII 记 8），面板宽度随内容自适应；放不下两列时回退单列。
 
 ## 护符槽位消耗为原值的 1/5
 
