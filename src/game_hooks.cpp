@@ -820,23 +820,43 @@ ImFont* ResolveChinesePanelFont() {
 
 // Rough width estimate for a UTF-8 row drawn with the panel font: CJK glyphs are
 // full-width, ASCII roughly half. Only used to keep the two columns snug.
+// Runs the game's own text measurement. The ImGui atlas may still be building on
+// the first frames, so any fault is swallowed and reported as "no measurement";
+// the caller then falls back to the character-based estimate. Only POD locals are
+// used here, which is what MSVC requires inside __try.
+float MeasureRowNoThrow(const char* text, ImFont* panelFont) {
+    // If the first attempt faults, stop trying for the rest of the session.
+    static bool measurementDisabled = false;
+    if (measurementDisabled) {
+        return 0.0F;
+    }
+    float width = 0.0F;
+    __try {
+        if (panelFont != nullptr && g_calcTextSizeA != nullptr) {
+            const ImVec2 size = g_calcTextSizeA(
+                panelFont, kChinesePanelFontSize, 3.0e38F, 0.0F, text, nullptr,
+                nullptr);
+            width = size.x;
+        } else if (g_calcTextSize != nullptr) {
+            const ImVec2 size = g_calcTextSize(text, nullptr, true, 0.0F);
+            width = size.x;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        width = 0.0F;
+        measurementDisabled = true;
+    }
+    if (!std::isfinite(width) || width <= 0.0F) {
+        return 0.0F;
+    }
+    return width;
+}
+
 // Measures a row with the same font and size the panel draws it with, so the two
 // columns sit next to each other on any resolution or UI scale.
 float MeasureRow(const std::string& text, ImFont* panelFont) {
-    if (panelFont != nullptr && g_calcTextSizeA != nullptr) {
-        const ImVec2 size =
-            g_calcTextSizeA(panelFont, kChinesePanelFontSize, 3.0e38F, 0.0F,
-                            text.c_str(), nullptr, nullptr);
-        if (std::isfinite(size.x) && size.x > 0.0F) {
-            return size.x;
-        }
-    }
-    if (g_calcTextSize != nullptr) {
-        const ImVec2 size =
-            g_calcTextSize(text.c_str(), nullptr, true, 0.0F);
-        if (std::isfinite(size.x) && size.x > 0.0F) {
-            return size.x;
-        }
+    const float measured = MeasureRowNoThrow(text.c_str(), panelFont);
+    if (measured > 0.0F) {
+        return measured;
     }
     float width = 0.0F;
     for (std::size_t index = 0; index < text.size();) {
@@ -861,6 +881,12 @@ float WidestRow(const std::string* rows, std::size_t count, ImFont* panelFont) {
 }
 
 void DrawPanel() {
+    // Give the game a couple of seconds to finish building its ImGui atlas before
+    // touching font metrics.
+    static std::uint32_t warmupFrames = 0;
+    if (++warmupFrames < 120) {
+        return;
+    }
     if (!Runtime::overlayVisible.load(std::memory_order_relaxed) ||
         g_getForegroundDrawList == nullptr || g_addRectFilled == nullptr ||
         g_addText == nullptr || g_getMainViewport == nullptr) {
