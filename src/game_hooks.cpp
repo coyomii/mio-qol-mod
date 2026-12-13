@@ -765,7 +765,7 @@ void DrawPanel() {
 
     constexpr float margin = 16.0F;
     constexpr float desiredPanelWidth = 560.0F;
-    constexpr float panelHeight = 372.0F;
+    constexpr float panelHeight = 398.0F;
     const float panelWidth =
         (std::min)(desiredPanelWidth, workSize.x - (margin * 2.0F));
     if (panelWidth < 360.0F ||
@@ -887,13 +887,21 @@ void DrawPanel() {
             g_stablePointHoldProgress > 0.0F ? warningColor : disabledColor,
             line);
 
+    const bool reducedCharmCost =
+        Runtime::reducedCharmCost.load(std::memory_order_relaxed);
+    std::snprintf(line, sizeof(line),
+                  useChinese ? "Ctrl+0 护符槽位消耗 /5：%s"
+                             : "Ctrl+0  Charm slot cost /5: %s",
+                  reducedCharmCost ? enabledLabel : disabledLabel);
+    addLine(276.0F, reducedCharmCost ? enabledColor : disabledColor, line);
+
     const bool forceSelfAwarenessHud =
         Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed);
     std::snprintf(line, sizeof(line),
                   useChinese ? "Ctrl+1 自我意识血量面板常驻：%s"
                              : "Ctrl+1  Self-Awareness HUD: %s",
                   forceSelfAwarenessHud ? enabledLabel : disabledLabel);
-    addLine(276.0F,
+    addLine(302.0F,
             forceSelfAwarenessHud ? enabledColor : disabledColor, line);
 
     const bool liveMapReveal =
@@ -905,13 +913,13 @@ void DrawPanel() {
                   !liveMapAvailable ? "N/A"
                                     : (liveMapReveal ? enabledLabel
                                                      : disabledLabel));
-    addLine(302.0F,
+    addLine(328.0F,
             liveMapAvailable && liveMapReveal ? enabledColor
                                               : disabledColor,
             line);
 
     if (noHit && zeroDamage) {
-        addLine(328.0F, warningColor,
+        addLine(354.0F, warningColor,
                 useChinese ? "提示：忽略受伤判定优先于战斗伤害为 0。"
                            : "Note: ignore hit detection takes priority over zero damage.");
     }
