@@ -133,6 +133,7 @@ using MioHasTrinketFn = bool(__fastcall*)(void* mio, const GameString& trinket);
 using MioHasTrinketEquipedFn = bool(__fastcall*)(void* mio,
                                                  const GameString& trinket);
 using RevealExploredFogFn = bool(__fastcall*)(void* game);
+using OpenMenuFn = void(__fastcall*)(void* game, std::uint32_t kind);
 using MapUpdateGameplayFn = void(__fastcall*)();
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
@@ -244,6 +245,7 @@ void* g_combatSystem = nullptr;
 void* g_game = nullptr;
 RevealExploredFogFn g_revealExploredFog = nullptr;
 std::size_t g_shieldPointsOffset = 0;
+OpenMenuFn g_originalOpenMenu = nullptr;
 std::size_t g_additionalShieldsOffset = 0;
 MapUpdateGameplayFn g_originalMapUpdateGameplay = nullptr;
 CombatHitArray* g_combatHits = nullptr;
@@ -284,6 +286,10 @@ constexpr std::size_t kHudOpacityOffset = 0x10;
 constexpr std::uintptr_t kRevealExploredFogRva = 0x5E3380;
 constexpr std::uintptr_t kMapUpdateGameplayRva = 0xA2C1A0;
 
+// Passive probe: the only safe way to learn how the tuner opens its menus is
+// to watch Game::open_menu while the player uses one.
+constexpr std::uintptr_t kOpenMenuRva = 0x5F0EF0;
+
 // Mio::Life::shield_points / additional_shields are plain signed chars.
 constexpr std::uintptr_t kMioLifeRva = 0x520;
 constexpr std::uintptr_t kLifeShieldPointsRva = 0x264;
@@ -299,6 +305,8 @@ constexpr char kRevealExploredFogMethod[] =
     "public: bool __cdecl Game::reveal_explored_fog_of_war(void)";
 constexpr char kMapUpdateGameplayMethod[] =
     "void __cdecl map_update_gameplay(void)";
+constexpr char kOpenMenuMethod[] =
+    "public: void __cdecl Game::open_menu(enum Game::Kind_menu)";
 constexpr char kLocaTryTranslateMethod[] =
     "public: struct String * __cdecl Loca::try_translate(struct String const "
     "&)";
@@ -555,6 +563,39 @@ void SynchronizeHotkeys() {
     g_stablePointKey.Synchronize();
 }
 
+// Logs every menu transition with its kind so a recorded tuner interaction can be
+// replayed exactly. Never changes behaviour.
+void __fastcall HookOpenMenu(void* game, std::uint32_t kind) {
+    if (g_originalOpenMenu == nullptr) {
+        return;
+    }
+    char line[96]{};
+    std::snprintf(line, sizeof(line), "open_menu kind=%u", kind);
+    Runtime::AppendDiagnostic(line);
+    g_originalOpenMenu(game, kind);
+}
+
+// Kind_menu values recorded from a real tuner interaction: 4 opens the travel
+// map, 1 opens the trinket screen. Only ask for a menu while none is active so
+// the state machine always starts from a clean "no menu" state.
+void RequestOpenMenu(std::uint32_t kind, const char* label) {
+    if (g_game == nullptr || g_originalOpenMenu == nullptr) {
+        Runtime::Log(std::string(label) + " is unavailable on this build.");
+        return;
+    }
+    const auto* const gameBytes = static_cast<const std::uint8_t*>(g_game);
+    const std::uint32_t current =
+        *reinterpret_cast<const std::uint32_t*>(gameBytes + 0x24E40);
+    const std::uint32_t next =
+        *reinterpret_cast<const std::uint32_t*>(gameBytes + 0x24E44);
+    if (current != 0 || next != 0) {
+        Runtime::Log(std::string(label) + " ignored: a menu is already open.");
+        return;
+    }
+    g_originalOpenMenu(g_game, kind);
+    Runtime::Log(std::string(label) + " requested.");
+}
+
 void HandleHotkeys() {
     if (!g_keysInitialized) {
         SynchronizeHotkeys();
@@ -595,10 +636,18 @@ void HandleHotkeys() {
         }
     }
     if (g_infiniteJumpKey.Pressed()) {
-        ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
+        if (controlDown) {
+            RequestOpenMenu(4, "Travel map");
+        } else {
+            ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
+        }
     }
     if (g_zeroEnergyKey.Pressed()) {
-        ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
+        if (controlDown) {
+            RequestOpenMenu(1, "Trinket menu");
+        } else {
+            ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
+        }
     }
     if (g_damageMultiplierKey.Pressed()) {
         CycleDamageMultiplierSetting();
@@ -752,14 +801,18 @@ ImFont* ResolveChinesePanelFont() {
 // Rough width estimate for a UTF-8 row drawn with the panel font: CJK glyphs are
 // full-width, ASCII roughly half. Only used to keep the two columns snug.
 float EstimateRowWidth(const std::string& text) {
+    // Sized from the panel font itself (CJK glyphs are square, ASCII roughly
+    // 55% wide). Over-estimating slightly is safer than letting a column run
+    // past the panel background.
+    constexpr float glyphWidth = kChinesePanelFontSize;
     float width = 0.0F;
     for (std::size_t index = 0; index < text.size();) {
         const unsigned char lead = static_cast<unsigned char>(text[index]);
         if (lead < 0x80) {
-            width += 8.0F;
+            width += glyphWidth * 0.55F;
             ++index;
         } else {
-            width += 15.0F;
+            width += glyphWidth;
             index += (lead >= 0xF0) ? 4 : ((lead >= 0xE0) ? 3 : 2);
         }
     }
@@ -887,7 +940,7 @@ void DrawPanel() {
     }
     leftRows[8] = buffer;
 
-    std::array<std::string, 3> rightRows;
+    std::array<std::string, 5> rightRows;
 
     std::snprintf(buffer, sizeof(buffer),
                   useChinese ? "Ctrl+0  护符槽位消耗 /5：%s"
@@ -902,12 +955,28 @@ void DrawPanel() {
     rightRows[1] = buffer;
 
     std::snprintf(buffer, sizeof(buffer),
-                  useChinese ? "Ctrl+2  打开地图时刷新迷雾：%s"
-                             : "Ctrl+2  Refresh fog on map open: %s",
+                  useChinese ? "Ctrl+2  自动更新地图：%s"
+                             : "Ctrl+2  Auto map update: %s",
                   !liveMapAvailable ? "N/A"
                                     : (liveMapReveal ? enabledLabel
                                                      : disabledLabel));
     rightRows[2] = buffer;
+
+    std::snprintf(buffer, sizeof(buffer), "%s",
+                  g_originalOpenMenu != nullptr
+                      ? (useChinese ? "Ctrl+3  打开传送图"
+                                    : "Ctrl+3  Open travel map")
+                      : (useChinese ? "Ctrl+3  打开传送图（N/A）"
+                                    : "Ctrl+3  Open travel map (N/A)"));
+    rightRows[3] = buffer;
+
+    std::snprintf(buffer, sizeof(buffer), "%s",
+                  g_originalOpenMenu != nullptr
+                      ? (useChinese ? "Ctrl+4  打开护符菜单"
+                                    : "Ctrl+4  Open trinket menu")
+                      : (useChinese ? "Ctrl+4  打开护符菜单（N/A）"
+                                    : "Ctrl+4  Open trinket menu (N/A)"));
+    rightRows[4] = buffer;
 
     const float leftWidth = WidestRow(leftRows.data(), leftRows.size());
     const float rightWidth = WidestRow(rightRows.data(), rightRows.size());
@@ -958,8 +1027,10 @@ void DrawPanel() {
 
     const float leftX = panelX + padding;
     const float leftY = 42.0F;
+    const float wantedRightX = leftX + leftWidth + columnGap;
+    const float maxRightX = panelX + panelWidth - padding - rightWidth;
     const float rightX =
-        twoColumns ? (leftX + leftWidth + columnGap) : leftX;
+        twoColumns ? (std::min)(wantedRightX, maxRightX) : leftX;
     const float rightY = twoColumns ? 42.0F : (leftY + rowStep * 9.0F);
 
     addLineAt(leftX, 14.0F, titleColor,
@@ -982,10 +1053,12 @@ void DrawPanel() {
                   leftColors[index], leftRows[index].c_str());
     }
 
-    const std::array<std::uint32_t, 3> rightColors{
+    const std::array<std::uint32_t, 5> rightColors{
         reducedCharmCost ? enabledColor : disabledColor,
         forceSelfAwarenessHud ? enabledColor : disabledColor,
         liveMapAvailable && liveMapReveal ? enabledColor : disabledColor,
+        g_originalOpenMenu != nullptr ? titleColor : disabledColor,
+        g_originalOpenMenu != nullptr ? titleColor : disabledColor,
     };
     for (std::size_t index = 0; index < rightRows.size(); ++index) {
         addLineAt(rightX, rightY + rowStep * static_cast<float>(index),
@@ -1757,6 +1830,12 @@ bool Install() {
                      "this build.");
     }
 
+    const auto openMenuTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kOpenMenuMethod, kOpenMenuRva,
+        std::array<std::uint8_t, 16>{0x56, 0x57, 0x48, 0x83, 0xEC, 0x28,
+                                     0x85, 0xD2, 0x74, 0x41, 0x89, 0xD6,
+                                     0x48, 0x89, 0xCF, 0x89});
+
     if (revealExploredFogTarget == nullptr ||
         mapUpdateGameplayTarget == nullptr) {
         Runtime::Log("Map fog refresh is unavailable on this build; "
@@ -1994,6 +2073,12 @@ bool Install() {
                     created)) {
         Runtime::Log("Self-Awareness HUD (equipped) hook could not be "
                      "created; the remaining hooks stay enabled.");
+    }
+    if (openMenuTarget != nullptr &&
+        !CreateHook(openMenuTarget, reinterpret_cast<void*>(HookOpenMenu),
+                    reinterpret_cast<void**>(&g_originalOpenMenu), created)) {
+        Runtime::Log("Menu probe hook could not be created; the remaining hooks "
+                     "stay enabled.");
     }
     if (g_revealExploredFog != nullptr && mapUpdateGameplayTarget != nullptr &&
         !CreateHook(mapUpdateGameplayTarget,
