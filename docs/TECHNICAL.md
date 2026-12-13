@@ -228,7 +228,7 @@ bool Game::reveal_explored_fog_of_war() {
 **实测结论：置位 `open_travel_now` 会导致游戏闪退，该路径已废弃。**
 静态复核：这两个字节在 `.text` 中只有 `Game::Game()` 与拷贝构造各一处清零引用，没有任何消费点；调谐处开菜单走的是 `Game::open_menu(Game::Kind_menu)`（`0x5F0EF0`）状态机。
 
-用被动探针 Hook `open_menu` 记录真实调谐操作，得到 `kind=4`（传送图）与 `kind=1`（护符界面）。`Ctrl+3` / `Ctrl+4` 分别以这两个值调用 `open_menu`，且只在 `current_menu == 0 && next_menu == 0` 时发起。
+用被动探针 Hook `open_menu` 记录真实调谐操作，得到 `kind=4`（传送图）与 `kind=1`（护符界面）。v1.3.8 曾用这两个值在渲染钩子里调用 `open_menu`，但该函数必须在游戏的更新阶段执行；v1.3.12 起所有菜单状态写入已移除，`open_menu` 只保留为被动探针（日志里的 `open_menu kind=N`）。`Ctrl+4` 在 v1.3.19 也不再绑定。
 
 长按 `9` 的稳定点恢复原本只消耗 1 层护盾。本 Mod 在调用 `mio_take_platform_damage(Mio*, Node2*)` 之前，把 `Mio::Life::shield_points`（`Mio+0x784`）与 `additional_shields`（`Mio+0x790`）清零，使同一条恢复路径带着 0 层护盾重生。
 偏移同样通过 `GetVariableOffset("Mio","life")` / `("Mio::Life","shield_points")` / `("Mio::Life","additional_shields")` 校验（期望 `0x520` / `0x264` / `0x270`），不匹配则保留原版"只扣 1 层"的行为。
@@ -237,7 +237,8 @@ bool Game::reveal_explored_fog_of_war() {
 
 ## 任意位置装卸护符（矩阵判断补丁）
 
-`Tab_trinkets::ui_update`（RVA `0x1795E0`）每帧计算局部"可编辑"标志，逻辑为：
+`Tab_trinkets::ui_update`（RVA `0x1795E0`）每帧计算局部"可编辑"标志，三条条件在
+`0x17ABE2`–`0x17AC06` 这 36 字节里：
 
 ```text
 0x17ABE2  cmp dword [game+0x1528], 2     ; Mio::Checkpoint::state._value == 2 ?
@@ -252,22 +253,102 @@ bool Game::reveal_explored_fog_of_war() {
 
 注意编译器把 `game + 常数` 折叠成了 RIP 相对地址（`0x10F1118 = game + 0x1528`），所以按 `[reg+disp]` 搜索是找不到的。
 
-补丁（`SetExecutableBytes`，与风力/冰面补丁同一机制）：
+整块替换（`SetExecutableBytes`，与风力/冰面补丁同一机制）：
 
-| 位置 | 原字节 | 补丁后 | 作用 |
+| 位置 | 原字节（36） | 补丁后（36） | 作用 |
 |---|---|---|---|
-| `0x17ABE2`（9） | `83 3D 2F 65 F7 00 02 75 19` | `90` × 9 | 去掉"必须停在检查点" |
-| `0x17ABFF`（3） | `0F 94 C3` | `B3 01 90` | 忽略 `disable_trinket_swap` |
+| `0x17ABE2` | `83 3D 2F 65 F7 00 02 75 19 48 8B 05 2E 65 F7 00 48 85 C0 74 0D 48 8B 40 78 80 78 01 00 0F 94 C3 EB 02 31 DB` | `BB 01 00 00 00 E9 1A 00 00 00` + `90` × 26 | `mov ebx,1 ; jmp 0x17AC06`，三条条件一起失效 |
+
+原实现（v1.3.17）只 NOP 了 `cmp/jne` 并把 `sete bl` 改成 `mov bl,1`，留下了同一块内的
+`test rax,rax ; je -> editable = 0`。`checkpoint.node` 只有在玩家与网点/调谐器交互过之后
+才非空，于是"先调谐一次才生效"的残留依赖就来自这里。现在整块替换，既不读也不解引用
+`checkpoint.node`。
+
+静态复核：整个 `ui_update` 里解析到 `game+0x1528`（`Mio::Checkpoint::state._value`）和
+`game+0x1530`（`checkpoint.node`）的 RIP 相对操作数各只有一处，都在被替换的块内，块后
+没有任何代码继续使用 `rax` 里的节点指针。
 
 只改 UI 自己的判断，`mio_body_anim` / `mio_movement` / `Game::update_checkpoints` 等所有其它读写检查点状态的代码不受影响。
 
 **不要**用"改写 `checkpoint.state`"的方式：矩阵在更新阶段读取，渲染阶段才改写永远晚一帧；`mio_body_anim`（`0xA044AB`）每帧把非 3 的值写回 3，两边互相覆盖会让动画状态机每帧翻转（实测严重卡顿）。
+
+## 传送（`Ctrl+K`，原生传送图）与崩溃记录
+
+传送走游戏原生路径，Mod 只置位游戏自己的请求字节，从不直接调用 `Game::open_menu`。
+
+`Game::open_menu` 全镜像只有 4 个调用点，传送图那个在 `Travel_map::pre_sim_update`（`0x17FBCD`）：
+
+```asm
+0x17FB9B  cmp  dword ptr [game+0x24E40], 0   ; Game.current_menu == 0 ?
+0x17FBA2  sete al
+0x17FBA5  cmp  byte  ptr [game+0x2723B], 0   ; Game.open_travel_now != 0 ?
+0x17FBAC  setne cl
+0x17FBAF  and  cl, al
+0x17FBBA  mov  byte  ptr [game+0x2723B], 0   ; 消费请求
+0x17FBC1  lea  rcx, [game]
+0x17FBC8  mov  edx, 4
+0x17FBCD  call Game::open_menu(4)
+```
+
+| 步骤 | 位置 | 说明 |
+|---|---|---|
+| 热键 | `HandleHotkeys`（`Ctrl+K`） | 仅当 `current_menu == 0` 时把 `Game+0x2723B` 置 1，写 breadcrumb 与日志 |
+| 消费 | 游戏自己的 `Travel_map::pre_sim_update` | 由它调用 `open_menu(4)`，Mod 不参与 |
+| 跟踪 | `HookMapUpdateGameplay` → `ServicePendingTravelMenu` | 字节被清 → 记录耗时与 `pre_sim_update` 调用次数；180 帧未清 → 由 Mod 清回 0 并记日志 |
+| 观察 | 同上 | 每帧读 `Game.fast_travel.state._value`，变化时写日志 |
+| 探针 | `HookTravelPreSimUpdate` | 只读计数，确认当前位置传送图节点是否在运行 |
+| 落地守卫（1） | 代码洞 @`0x5F79BA` | `checkpoint.node` 为空时跳过 `node->payload->state = 0`，非空时与原生一致 |
+| 落地守卫（2） | `HookUpdateFastTravels` | `state == 2 && checkpoint.node == 0` 时把 `dest_checkpoint` 清零一次，让游戏用 `find_checkpoint(id)` 重新校验；解析失败走游戏自带的安全分支 `0x5F8012 → 0x5F7A15` |
+
+实测数据（`initialized=1`、`count=18`、`capacity=32`）：传送表在正常游玩时已经是初始化好的，
+`Checkpoint_info` 的 `id` / `map_world_pos` / `discovered` / `can_travel` 都能读出，可用于前置校验。
+
+相关数据（`structs.json` 校验，并与 `Game::fast_travel_to` 反汇编一致）：
+
+| 字段 | 偏移 |
+|---|---|
+| `Game.travel_map` | `Game+0x26EE8`（`TNode<Travel_map>`，载荷 `+0x78`） |
+| `Travel_map.initialized` | 载荷 `+0x00` |
+| `Travel_map.checkpoints` | 载荷 `+0x08`，`Array` = `{u32 count @0, u32 capacity @4, T* data @8}` |
+| `Checkpoint_info` | 步长 `0x50`：`id` `+0x00`、`map_world_pos` `+0x18`、`in_game_object` `+0x28`、`discovered` `+0x38`、`can_travel` `+0x39`、`neighbors` `+0x40` |
+| `Game.fast_travel` | `Game+0x24BA0`：`state._value` `+0x08`、`world_dest` `+0x0C`、`start_checkpoint` `+0x18`、`dest_checkpoint` `+0x20`、`fast_travel_id` `+0x28` |
+
+`Game::update_fast_travels`（RVA `0x5F7900`）到达阶段（`state == 2`）会：校验 `dest_checkpoint` 非空 →
+`Save_entry_id::get` → `Game::set_checkpoint` → `lock_mio_at_checkpoint` → 若 `fast_travel_id` 是特定 14 字符 id 再 `Mio::reset_health`。
+`Game::fast_travel_to(String const&)`（RVA `0x5E33A0`）则先在 `Checkpoint_info.neighbors` 上做图搜索，
+所以**传送表/邻接表未初始化完整时，传送会在游戏自己的代码里解引用空节点**——这正是崩溃记录器要抓的东西。
+
+崩溃记录器（`runtime.cpp`）：`SetUnhandledExceptionFilter` 安装于 `ModInit`，内部只用静态缓冲与 Win32 文件 API，
+不分配内存、不构造需要析构的对象；写完 `crash.log` 后调用上一个过滤器，保证游戏自带的崩溃上报仍然生效。
+
+## Mod 自绘护符编辑器（原 `Ctrl+4`，v1.3.19 停用）
+
+在被 `Ctrl+6` 取代之前，这个编辑器是唯一不依赖游戏 UI 的装卸路径，代码仍在 `game_hooks.cpp`，
+由 `constexpr bool kEnableLoadoutEditor = false` 关闭。
+
+实现要点：
+
+- `kTrinketTable`：42 项 `{id, cost}` 常量表，`id` 为裸 ID（`GLIDE_STATIC` … `HUD`）；
+- `EnsureTrinketIds()`：把每项拼成 `TRINKET:<ID>` 的 `GameString`，带 `isStatic = 1`，避免游戏释放静态内存；
+- 已装判断走 `Mio::has_trinket_equiped` 的原始函数指针（绕过 `ForcedTrinketKind` 的强制生效，保证显示的是真实状态）；
+- 装卸直接调用 `Mio::equip_trinket` / `Mio::unequip_trinket`（RVA `0x9E1560` / `0x9E1A10`，入口 16 字节签名校验）；
+- 覆盖层用 `ImGui::GetForegroundDrawList()` + `AddRectFilled` / `AddText`，`↑ ↓ ← → Enter` 由 `ImGui::IsKeyPressed` 处理，不写存档、不改槽位。
+
+停用原因：`Ctrl+6` 直接复用游戏矩阵后，自绘界面成为纯冗余（还额外抢输入、加一层绘制）。
+恢复方式：把 `kEnableLoadoutEditor` 改为 `true` 并重新编译；`equip/unequip` 目标解析与 42 项表都还在初始化流程里。
 
 ## 护符 ID 的两种形式
 
 游戏查护符时两种写法都会出现：`Mio::has_trinket`（快速哈希查询）的调用方传**带前缀**形式，例如 `Game::update_analyzer` 传 `"TRINKET:ANALYZER"`；`has_trinket_slow` / `has_trinket_equiped` 则两种都接受（内部判断前 8 字节是否为 `TRINKET:`）。
 
 因此强制某个护符为"已装备"时必须同时匹配两种形式，否则会漏掉某些读取方——`Ctrl+5`（分析仪）最初失效就是因为只匹配了裸 ID `"ANALYZER"`。现在由 `ForcedTrinketKind()` 统一处理，`has_trinket` / `has_trinket_equiped` / `has_trinket_slow` 三个入口共用。
+
+## 帧耗时实测（v1.3.17 诊断构建）
+
+一次带 QPC 埋点的构建测得的每帧开销（全功能开启，60 FPS，`frameMs=16.65`）：
+`Game::update_analyzer` 0.01 ms、`Hud::render` 0.04 ms、`reveal_explored_fog_of_war` 0.01 ms、
+本 Mod 面板 0.13 ms，合计约 0.18 ms（约一帧的 1%）。据此确认"游戏卡顿"不会来自这些钩子，
+并删除了 `Ctrl+2` 每帧刷雾的优化计划（收益仅 0.01 ms，不值得增加改动风险）。
 
 ## 护符槽位消耗为原值的 1/5
 

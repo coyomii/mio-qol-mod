@@ -6,6 +6,7 @@
 namespace {
 
 DWORD WINAPI InitializeMod(void*) {
+    MioQol::Runtime::InstallCrashHandler();
     MioQol::Runtime::LoadSettings();
     MioQol::GameHooks::Install();
     return 0;

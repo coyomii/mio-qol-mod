@@ -1,7 +1,9 @@
 #include "runtime.h"
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <mutex>
 
@@ -21,6 +23,7 @@ std::atomic_bool ignoreIce = false;
 std::atomic_bool forceSelfAwarenessHud = true;
 std::atomic_bool forceAnalyzerHud = true;
 std::atomic_bool forceTrinketEdit = true;
+std::atomic_bool travelArrivalFix = true;
 std::atomic_bool liveMapReveal = true;
 std::atomic_uint32_t moneyMultiplierIndex = 0;
 std::atomic_bool overlayVisible = true;
@@ -32,6 +35,208 @@ namespace {
 std::string g_modId = "local.mio-qol";
 std::mutex g_errorMutex;
 std::wstring g_hookError;
+
+// ---- crash reporting -------------------------------------------------
+// Everything below runs while the process is dying: static storage and Win32
+// calls only, no allocation, no C++ objects that need unwinding.
+constexpr int kBreadcrumbCount = 12;
+constexpr int kBreadcrumbSize = 96;
+char g_breadcrumbs[kBreadcrumbCount][kBreadcrumbSize] = {};
+std::atomic_uint32_t g_breadcrumbIndex{0};
+MioQol::Runtime::CrashStateWriterFn g_crashStateWriter = nullptr;
+LPTOP_LEVEL_EXCEPTION_FILTER g_previousFilter = nullptr;
+wchar_t g_crashLogPath[1024] = {};
+char g_crashText[16384] = {};
+std::size_t g_crashUsed = 0;
+
+void CrashAppend(const char* format, ...) {
+    if (g_crashUsed + 2 >= sizeof(g_crashText)) {
+        return;
+    }
+    va_list args;
+    va_start(args, format);
+    const int written = std::vsnprintf(g_crashText + g_crashUsed,
+                                       sizeof(g_crashText) - g_crashUsed,
+                                       format, args);
+    va_end(args);
+    if (written > 0) {
+        g_crashUsed += static_cast<std::size_t>(written);
+        if (g_crashUsed >= sizeof(g_crashText)) {
+            g_crashUsed = sizeof(g_crashText) - 1;
+        }
+    }
+}
+
+void CrashEmitLine(const char* line) {
+    if (line == nullptr) {
+        return;
+    }
+    CrashAppend("  %s\n", line);
+}
+
+std::uintptr_t ModuleEnd(HMODULE module) {
+    std::uintptr_t cursor = reinterpret_cast<std::uintptr_t>(module);
+    MEMORY_BASIC_INFORMATION info{};
+    for (int guard = 0; guard < 64; ++guard) {
+        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &info,
+                         sizeof(info)) != sizeof(info)) {
+            break;
+        }
+        if (info.AllocationBase != module) {
+            break;
+        }
+        cursor += info.RegionSize;
+    }
+    return cursor;
+}
+
+const char* CrashModuleName(std::uintptr_t address, std::uintptr_t gameBase,
+                            std::uintptr_t gameEnd, std::uintptr_t modBase,
+                            std::uintptr_t modEnd, std::uintptr_t* outOffset) {
+    if (address >= gameBase && address < gameEnd) {
+        *outOffset = address - gameBase;
+        return "mio.exe";
+    }
+    if (address >= modBase && address < modEnd) {
+        *outOffset = address - modBase;
+        return "mio-qol.dll";
+    }
+    return nullptr;
+}
+
+LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
+    g_crashUsed = 0;
+    g_crashText[0] = '\0';
+    const EXCEPTION_RECORD* record = info != nullptr ? info->ExceptionRecord
+                                                    : nullptr;
+    const CONTEXT* context = info != nullptr ? info->ContextRecord : nullptr;
+    const HMODULE gameModule = GetModuleHandleW(nullptr);
+    const std::uintptr_t gameBase = reinterpret_cast<std::uintptr_t>(gameModule);
+    const std::uintptr_t gameEnd = ModuleEnd(gameModule);
+    const HMODULE modModule = MioQol::Runtime::module;
+    const std::uintptr_t modBase = reinterpret_cast<std::uintptr_t>(modModule);
+    const std::uintptr_t modEnd = ModuleEnd(modModule);
+
+    CrashAppend("=== MIO QoL crash report pid=%lu ===\n",
+                static_cast<unsigned long>(GetCurrentProcessId()));
+    if (record == nullptr) {
+        CrashAppend("no exception record\n");
+    } else {
+        std::uintptr_t offset = 0;
+        const auto code = static_cast<unsigned long>(record->ExceptionCode);
+        const auto address =
+            reinterpret_cast<std::uintptr_t>(record->ExceptionAddress);
+        const char* where = CrashModuleName(address, gameBase, gameEnd, modBase,
+                                           modEnd, &offset);
+        CrashAppend("code=0x%08lX addr=%p", code,
+                    record->ExceptionAddress);
+        if (where != nullptr) {
+            CrashAppend(" (%s+0x%llX)", where,
+                        static_cast<unsigned long long>(offset));
+        }
+        CrashAppend("\n");
+        if (code == 0xC0000005UL && record->NumberParameters >= 2) {
+            const unsigned long kind =
+                static_cast<unsigned long>(record->ExceptionInformation[0]);
+            const char* kindText = "read";
+            if (kind == 1) {
+                kindText = "write";
+            } else if (kind == 8) {
+                kindText = "execute";
+            }
+            CrashAppend("access=%s(%lu) target=%p\n", kindText, kind,
+                        reinterpret_cast<void*>(record->ExceptionInformation[1]));
+            MEMORY_BASIC_INFORMATION targetInfo{};
+            if (VirtualQuery(reinterpret_cast<const void*>(
+                                 record->ExceptionInformation[1]),
+                             &targetInfo, sizeof(targetInfo)) ==
+                sizeof(targetInfo)) {
+                CrashAppend("target page state=0x%lX protect=0x%lX\n",
+                            static_cast<unsigned long>(targetInfo.State),
+                            static_cast<unsigned long>(targetInfo.Protect));
+            } else {
+                CrashAppend("target page not mapped\n");
+            }
+        }
+        if (context != nullptr) {
+            CrashAppend("rip=%p rsp=%p rbp=%p\n",
+                        reinterpret_cast<void*>(context->Rip),
+                        reinterpret_cast<void*>(context->Rsp),
+                        reinterpret_cast<void*>(context->Rbp));
+            CrashAppend("rax=%p rbx=%p rcx=%p rdx=%p\n",
+                        reinterpret_cast<void*>(context->Rax),
+                        reinterpret_cast<void*>(context->Rbx),
+                        reinterpret_cast<void*>(context->Rcx),
+                        reinterpret_cast<void*>(context->Rdx));
+            CrashAppend("rsi=%p rdi=%p r8=%p r9=%p\n",
+                        reinterpret_cast<void*>(context->Rsi),
+                        reinterpret_cast<void*>(context->Rdi),
+                        reinterpret_cast<void*>(context->R8),
+                        reinterpret_cast<void*>(context->R9));
+            CrashAppend("r12=%p r13=%p r14=%p r15=%p\n",
+                        reinterpret_cast<void*>(context->R12),
+                        reinterpret_cast<void*>(context->R13),
+                        reinterpret_cast<void*>(context->R14),
+                        reinterpret_cast<void*>(context->R15));
+            CrashAppend("stack:");
+            int emitted = 0;
+            __try {
+                const auto* stack =
+                    reinterpret_cast<const std::uint64_t*>(context->Rsp);
+                for (int index = 0; index < 512 && emitted < 24; ++index) {
+                    std::uintptr_t slotOffset = 0;
+                    const char* slotModule = CrashModuleName(
+                        static_cast<std::uintptr_t>(stack[index]), gameBase,
+                        gameEnd, modBase, modEnd, &slotOffset);
+                    if (slotModule != nullptr) {
+                        CrashAppend(" %s+0x%llX", slotModule,
+                                    static_cast<unsigned long long>(slotOffset));
+                        ++emitted;
+                    }
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                CrashAppend(" <unreadable>");
+            }
+            CrashAppend("\n");
+        }
+    }
+
+    CrashAppend("breadcrumbs:\n");
+    const std::uint32_t head =
+        g_breadcrumbIndex.load(std::memory_order_relaxed);
+    for (std::uint32_t step = 0; step < static_cast<std::uint32_t>(
+                                          kBreadcrumbCount);
+         ++step) {
+        if (head == 0 || step >= head) {
+            break;
+        }
+        const std::uint32_t index = head - 1 - step;
+        const char* slot = g_breadcrumbs[index % kBreadcrumbCount];
+        if (slot[0] != '\0') {
+            CrashAppend("  [%u] %s\n", index, slot);
+        }
+    }
+
+    if (g_crashStateWriter != nullptr) {
+        CrashAppend("game state:\n");
+        g_crashStateWriter(&CrashEmitLine);
+    }
+
+    HANDLE file = CreateFileW(g_crashLogPath, FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        CrashAppend("=== end of report ===\n\n");
+        WriteFile(file, g_crashText, static_cast<DWORD>(g_crashUsed), &written,
+                  nullptr);
+        CloseHandle(file);
+    }
+    if (g_previousFilter != nullptr) {
+        return g_previousFilter(info);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 
 std::filesystem::path GameDirectory() {
     std::wstring buffer(32768, L'\0');
@@ -144,6 +349,52 @@ void Log(const std::string& message) {
 // Temporary diagnostic sink: a small, self-capped text log next to settings.ini
 // so a HUD verification run can be inspected without attaching to the console.
 // Uses the Win32 file API only, so it builds with both MSVC and MinGW.
+void Breadcrumb(const char* text) {
+    if (text == nullptr) {
+        return;
+    }
+    const std::uint32_t index =
+        g_breadcrumbIndex.fetch_add(1, std::memory_order_relaxed);
+    std::snprintf(g_breadcrumbs[index % kBreadcrumbCount], kBreadcrumbSize,
+                  "%s", text);
+}
+
+void SetCrashStateWriter(CrashStateWriterFn writer) {
+    g_crashStateWriter = writer;
+}
+
+std::atomic_int g_vehReports{0};
+
+LONG CALLBACK VectoredCrashFilter(EXCEPTION_POINTERS* info) {
+    if (info == nullptr || info->ExceptionRecord == nullptr) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    if (code != 0xC0000005UL && code != 0xC000001DUL &&
+        code != 0xC00000FDUL) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // The game's crashpad handler usually owns the crash and runs before the
+    // unhandled filter, so record first-chance access violations here. Keep it
+    // bounded: some engines use guard-page style probes.
+    if (g_vehReports.fetch_add(1, std::memory_order_relaxed) >= 3) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    CrashFilter(info);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void InstallCrashHandler() {
+    const std::wstring path =
+        (SettingsPath().parent_path() / L"crash.log").wstring();
+    std::wcsncpy(g_crashLogPath, path.c_str(),
+                 (sizeof(g_crashLogPath) / sizeof(g_crashLogPath[0])) - 1);
+    if (g_previousFilter == nullptr) {
+        g_previousFilter = SetUnhandledExceptionFilter(CrashFilter);
+        AddVectoredExceptionHandler(1, VectoredCrashFilter);
+    }
+}
+
 void AppendDiagnostic(const char* message) {
     static std::atomic_int written{0};
     if (message == nullptr || written.load(std::memory_order_relaxed) >= 400) {
@@ -210,6 +461,8 @@ void LoadSettings() {
                            std::memory_order_relaxed);
     forceTrinketEdit.store(ReadBool(L"force_trinket_edit", true),
                            std::memory_order_relaxed);
+    travelArrivalFix.store(ReadBool(L"travel_arrival_fix", true),
+                           std::memory_order_relaxed);
     liveMapReveal.store(ReadBool(L"live_map_reveal", true),
                         std::memory_order_relaxed);
     std::uint32_t moneyIndex = ReadUInt(L"money_multiplier_index", 0);
@@ -246,6 +499,8 @@ void SaveSettings() {
               forceAnalyzerHud.load(std::memory_order_relaxed));
     WriteBool(L"force_trinket_edit",
               forceTrinketEdit.load(std::memory_order_relaxed));
+    WriteBool(L"travel_arrival_fix",
+              travelArrivalFix.load(std::memory_order_relaxed));
     WriteBool(L"live_map_reveal",
               liveMapReveal.load(std::memory_order_relaxed));
     WriteUInt(L"money_multiplier_index",

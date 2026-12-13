@@ -140,6 +140,8 @@ using UnequipTrinketFn = void(__fastcall*)(void* mio, const GameString& id);
 using MioHasTrinketSlowFn = bool(__fastcall*)(void* mio,
                                               const GameString& trinket);
 using MapUpdateGameplayFn = void(__fastcall*)();
+using TravelPreSimUpdateFn = void(__fastcall*)(void* travelMap, void* node);
+using UpdateFastTravelsFn = void(__fastcall*)(void* game);
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
 using LocaTranslateFn = GameString*(__fastcall*)(
@@ -202,6 +204,18 @@ MioHasTrinketFn g_originalMioHasTrinket = nullptr;
 MioHasTrinketEquipedFn g_originalMioHasTrinketEquiped = nullptr;
 std::atomic_uint32_t g_hudQueryHits = 0;
 std::atomic_uint32_t g_analyzerQueryHits = 0;
+std::atomic_bool g_travelRequestPending{false};
+std::uint32_t g_travelRequestFrames = 0;
+int g_lastTravelState = -1;
+TravelPreSimUpdateFn g_originalTravelPreSimUpdate = nullptr;
+UpdateFastTravelsFn g_originalUpdateFastTravels = nullptr;
+std::uint32_t g_fastTravelLogBudget = 8;
+bool g_arrivalDestDropped = false;
+std::uint8_t* g_travelArrivalLoad = nullptr;
+std::uint8_t* g_travelArrivalCave = nullptr;
+bool g_travelArrivalPatched = false;
+std::array<std::uint8_t, 7> g_travelArrivalReplacement{};
+std::uint32_t g_travelPreSimCalls = 0;
 LocaTryTranslateFn g_originalLocaTryTranslate = nullptr;
 LocaTranslateFn g_originalLocaTranslate = nullptr;
 MioTakeDamageFn g_originalMioTakeDamage = nullptr;
@@ -257,10 +271,8 @@ EquipTrinketFn g_equipTrinket = nullptr;
 UnequipTrinketFn g_unequipTrinket = nullptr;
 MioHasTrinketSlowFn g_originalMioHasTrinketSlow = nullptr;
 bool g_loadoutEditorOpen = false;
-std::uint8_t* g_trinketEditStateCheck = nullptr;
-std::uint8_t* g_trinketEditSwapCheck = nullptr;
-bool g_trinketEditStatePatched = false;
-bool g_trinketEditSwapPatched = false;
+std::uint8_t* g_trinketEditGate = nullptr;
+bool g_trinketEditGatePatched = false;
 int g_loadoutIndex = 0;
 std::size_t g_additionalShieldsOffset = 0;
 MapUpdateGameplayFn g_originalMapUpdateGameplay = nullptr;
@@ -294,6 +306,43 @@ constexpr char kAnalyzerTrinketId[] = "ANALYZER";
 constexpr char kAnalyzerEquippedTrinketId[] = "TRINKET:ANALYZER";
 constexpr std::uintptr_t kGameRva = 0x10EFBF0;
 constexpr std::size_t kGameHudOffset = 0x25118;
+// Fast travel (probe, v1.3.20). Layouts verified against structs.json and the
+// disassembly of Game::fast_travel_to(Vec<float,3>).
+constexpr std::size_t kGameTravelMapOffset = 0x26EE8;
+constexpr std::size_t kTravelNodePayloadOffset = 0x78;
+constexpr std::size_t kTravelMapInitializedOffset = 0x00;
+constexpr std::size_t kTravelMapCheckpointsOffset = 0x08;
+constexpr std::size_t kTravelCheckpointStride = 0x50;
+constexpr std::size_t kTravelCheckpointIdOffset = 0x00;
+constexpr std::size_t kTravelCheckpointWorldPosOffset = 0x18;
+constexpr std::size_t kTravelCheckpointInGameObjectOffset = 0x28;
+constexpr std::size_t kTravelCheckpointDiscoveredOffset = 0x38;
+constexpr std::size_t kTravelCheckpointCanTravelOffset = 0x39;
+constexpr std::size_t kGameFastTravelOffset = 0x24BA0;
+constexpr std::size_t kFastTravelStateOffset = 0x08;
+// Game.open_travel_now: the request byte Travel_map::pre_sim_update consumes
+// before calling Game::open_menu(4) itself (disassembly 0x17FB9B..0x17FBCD).
+constexpr std::size_t kGameOpenTravelNowOffset = 0x2723B;
+constexpr std::uintptr_t kTravelPreSimUpdateRva = 0x17FAD0;
+constexpr std::uintptr_t kUpdateFastTravelsRva = 0x5F7900;
+constexpr char kUpdateFastTravelsMethod[] =
+    "public: void __cdecl Game::update_fast_travels(void)";
+constexpr std::size_t kFastTravelDestCheckpointOffset = 0x20;
+constexpr std::size_t kFastTravelIdSizeOffset = 0x30;
+// Fast-travel arrival null-node guard. The arrival step in
+// Game::update_fast_travels assumes the travel started at a checkpoint:
+//     0x5F79BA  mov rax, qword ptr [rip+0xaf975f]  ; Mio::Checkpoint::node
+//     0x5F79C1  mov rax, qword ptr [rax+0x78]      ; crashes when node is null
+//     0x5F79C5  mov dword ptr [rax+0x48], 0        ; Checkpoint_node::state = 0
+// The 7-byte load is redirected into a code cave that tests for null and skips
+// the reset, leaving every non-null path byte-identical to vanilla.
+constexpr std::uintptr_t kTravelArrivalLoadRva = 0x5F79BA;
+constexpr std::uintptr_t kTravelArrivalSkipRva = 0x5F79CC;
+constexpr std::array<std::uint8_t, 7> kTravelArrivalLoadOriginal{
+    0x48, 0x8B, 0x05, 0x5F, 0x97, 0xAF, 0x00};
+constexpr std::size_t kCheckpointNodeOffset = 0x1530;
+constexpr char kTravelPreSimUpdateMethod[] =
+    "public: void __cdecl Travel_map::pre_sim_update(struct Node2 *)";
 constexpr std::size_t kHudNodePayloadOffset = 0x78;
 constexpr std::size_t kHudOpacityOffset = 0x10;
 
@@ -316,23 +365,28 @@ constexpr std::uintptr_t kMioMovementRvaUnused = 0;  // placeholder
 constexpr std::size_t kGameCurrentMenuOffset = 0x24E40;
 constexpr std::size_t kGameNextMenuOffset = 0x24E44;
 
-// Tab_trinkets::ui_update decides whether the matrix is editable with
-//     checkpoint.state == 2  &&  checkpoint.node  &&  !node->disable_trinket_swap
-// i.e. only while standing at a Network Gate. Those are two instructions:
-//   0x17ABE2  cmp dword [game+0x1528],2 ; jne   -> drop the "must be at a gate"
-//   0x17ABFF  sete bl                   -> mov bl,1  (ignore disable_trinket_swap)
-// Patching only the UI's own check leaves every other reader of the checkpoint
-// state untouched, so nothing fights the game's update loop.
-constexpr std::uintptr_t kTrinketEditStateCheckRva = 0x17ABE2;
-constexpr std::array<std::uint8_t, 9> kTrinketEditStateCheckOriginal{
-    0x83, 0x3D, 0x2F, 0x65, 0xF7, 0x00, 0x02, 0x75, 0x19};
-constexpr std::array<std::uint8_t, 9> kTrinketEditStateCheckPatched{
-    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
-constexpr std::uintptr_t kTrinketEditSwapCheckRva = 0x17ABFF;
-constexpr std::array<std::uint8_t, 3> kTrinketEditSwapCheckOriginal{
-    0x0F, 0x94, 0xC3};
-constexpr std::array<std::uint8_t, 3> kTrinketEditSwapCheckPatched{
-    0xB3, 0x01, 0x90};
+// Tab_trinkets::ui_update decides whether the matrix is editable with three
+// conditions, all inside 0x17ABE2..0x17AC06:
+//     checkpoint.state == 2  &&  checkpoint.node != 0  &&
+//     !checkpoint.node->disable_trinket_swap
+// i.e. only while standing at a Network Gate that allows swapping. The whole
+// block is replaced by "editable = true", so the three conditions - including
+// the null-node test, which is what made the feature require a gate visit -
+// disappear together and nothing is dereferenced:
+//     mov ebx,1 ; jmp 0x17AC06 ; nop * 26
+// Only the UI's own decision changes: every other reader of the checkpoint state
+// (mio_body_anim, mio_movement, Game::update_checkpoints, ...) is untouched.
+constexpr std::uintptr_t kTrinketEditGateRva = 0x17ABE2;
+constexpr std::array<std::uint8_t, 36> kTrinketEditGateOriginal{
+    0x83, 0x3D, 0x2F, 0x65, 0xF7, 0x00, 0x02, 0x75, 0x19, 0x48, 0x8B, 0x05,
+    0x2E, 0x65, 0xF7, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x0D, 0x48, 0x8B, 0x40,
+    0x78, 0x80, 0x78, 0x01, 0x00, 0x0F, 0x94, 0xC3, 0xEB, 0x02, 0x31, 0xDB};
+constexpr std::array<std::uint8_t, 36> kTrinketEditGatePatched{
+    0xBB, 0x01, 0x00, 0x00, 0x00,                            // mov ebx, 1
+    0xE9, 0x1A, 0x00, 0x00, 0x00,                            // jmp 0x17AC06
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
 
 // Mio::Life::shield_points / additional_shields are plain signed chars.
 constexpr std::uintptr_t kMioLifeRva = 0x520;
@@ -463,6 +517,9 @@ KeyLatch g_ignoreWindKey{'6', VK_NUMPAD6};
 KeyLatch g_ignoreIceKey{'7', VK_NUMPAD7};
 KeyLatch g_moneyMultiplierKey{'8', VK_NUMPAD8};
 KeyLatch g_stablePointKey{'9', VK_NUMPAD9};
+// Travel is bound to Ctrl+K for now: Ctrl+3 kept colliding with the
+// number row while testing.
+KeyLatch g_travelKey{'K'};
 KeyLatch g_editorUpKey{VK_UP};
 KeyLatch g_editorDownKey{VK_DOWN};
 KeyLatch g_editorLeftKey{VK_LEFT};
@@ -480,11 +537,23 @@ void TriggerStablePointReturn();
 void ClearIgnoredEnvironmentState(void* mio);
 bool UpdateEnvironmentCodePatches();
 void LogDiagnostics();
+void ProbeTravelMap();
+void RequestTravelMenu();
+void ServicePendingTravelMenu();
+void WriteCrashState(MioQol::Runtime::CrashEmitFn emit);
 void ToggleTrinket(std::size_t index);
 void DrawLoadoutOverlay();
 bool UpdateTrinketEditPatches();
+bool UpdateTravelArrivalPatch();
 
 constexpr float kChinesePanelFontSize = 24.0F;
+
+// The self-drawn loadout editor (former Ctrl+4) is retired: Ctrl+6 makes the
+// game's own matrix editable anywhere, which is strictly better. The
+// implementation below is kept because it is the only code path that calls
+// Mio::equip_trinket / Mio::unequip_trinket directly, and it is useful for
+// experiments. Flip this to true and add a key binding to bring it back.
+constexpr bool kEnableLoadoutEditor = false;
 
 constexpr std::uint32_t ImColor(std::uint8_t red, std::uint8_t green,
                                 std::uint8_t blue, std::uint8_t alpha = 255) {
@@ -588,18 +657,146 @@ bool SetExecutableBytes(std::uint8_t* address,
 bool UpdateTrinketEditPatches() {
     const bool enabled =
         Runtime::forceTrinketEdit.load(std::memory_order_relaxed);
-    bool success = SetExecutableBytes(
-        g_trinketEditStateCheck, kTrinketEditStateCheckOriginal.data(),
-        kTrinketEditStateCheckPatched.data(),
-        kTrinketEditStateCheckOriginal.size(), enabled,
-        g_trinketEditStatePatched, "trinket edit gate (state)");
-    success = SetExecutableBytes(
-                  g_trinketEditSwapCheck, kTrinketEditSwapCheckOriginal.data(),
-                  kTrinketEditSwapCheckPatched.data(),
-                  kTrinketEditSwapCheckOriginal.size(), enabled,
-                  g_trinketEditSwapPatched, "trinket edit gate (swap)") &&
-              success;
-    return success;
+    return SetExecutableBytes(
+        g_trinketEditGate, kTrinketEditGateOriginal.data(),
+        kTrinketEditGatePatched.data(), kTrinketEditGateOriginal.size(),
+        enabled, g_trinketEditGatePatched, "trinket edit gate");
+}
+
+// Allocates executable memory within +-2 GB of the anchor, which is required
+// for the 5-byte E9 jump that redirects the original instruction.
+std::uint8_t* AllocateNear(std::uint8_t* anchor) {
+    const auto base = reinterpret_cast<std::uintptr_t>(anchor);
+    for (std::uintptr_t delta = 0x10000; delta < 0x40000000;
+         delta += 0x10000) {
+        for (const int direction : {1, -1}) {
+            const auto hint = static_cast<std::uintptr_t>(
+                static_cast<std::intptr_t>(base) +
+                static_cast<std::intptr_t>(delta) * direction);
+            if (auto* const memory = static_cast<std::uint8_t*>(VirtualAlloc(
+                    reinterpret_cast<void*>(hint), 0x1000,
+                    MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+                memory != nullptr) {
+                return memory;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Emits the guard code and returns the cave address (nullptr on failure).
+std::uint8_t* BuildTravelArrivalCave(void* checkpointNodeAddress,
+                                    std::uint8_t* returnAddress) {
+    auto* const cave = AllocateNear(returnAddress);
+    if (cave == nullptr) {
+        return nullptr;
+    }
+    const auto distance = static_cast<std::intptr_t>(
+        reinterpret_cast<std::uintptr_t>(cave) -
+        reinterpret_cast<std::uintptr_t>(returnAddress));
+    if (distance > 0x7FFF0000 || distance < -0x7FFF0000) {
+        VirtualFree(cave, 0, MEM_RELEASE);
+        Runtime::Log("Fast-travel arrival guard cave is out of jump range.");
+        return nullptr;
+    }
+    std::size_t offset = 0;
+    // mov rax, <address of Mio::Checkpoint::node>
+    cave[offset++] = 0x48;
+    cave[offset++] = 0xB8;
+    const auto address = reinterpret_cast<std::uint64_t>(checkpointNodeAddress);
+    std::memcpy(cave + offset, &address, sizeof(address));
+    offset += sizeof(address);
+    // mov rax, [rax]
+    cave[offset++] = 0x48;
+    cave[offset++] = 0x8B;
+    cave[offset++] = 0x00;
+    // test rax, rax
+    cave[offset++] = 0x48;
+    cave[offset++] = 0x85;
+    cave[offset++] = 0xC0;
+    // je skip
+    const std::size_t jumpToSkip = offset;
+    cave[offset++] = 0x74;
+    cave[offset++] = 0x00;
+    // mov rax, [rax+0x78]
+    cave[offset++] = 0x48;
+    cave[offset++] = 0x8B;
+    cave[offset++] = 0x40;
+    cave[offset++] = 0x78;
+    // mov dword [rax+0x48], 0
+    cave[offset++] = 0xC7;
+    cave[offset++] = 0x40;
+    cave[offset++] = 0x48;
+    cave[offset++] = 0x00;
+    cave[offset++] = 0x00;
+    cave[offset++] = 0x00;
+    cave[offset++] = 0x00;
+    // jmp returnAddress (skip path end)
+    const std::size_t jumpBackAfterWork = offset;
+    cave[offset++] = 0xE9;
+    offset += 4;
+    // skip:
+    const std::size_t skipOffset = offset;
+    const std::size_t jumpBackOnSkip = offset;
+    cave[offset++] = 0xE9;
+    offset += 4;
+
+    cave[jumpToSkip + 1] =
+        static_cast<std::uint8_t>(skipOffset - (jumpToSkip + 2));
+    const auto target = reinterpret_cast<std::uintptr_t>(returnAddress);
+    for (const std::size_t site : {jumpBackAfterWork, jumpBackOnSkip}) {
+        const auto from = reinterpret_cast<std::uintptr_t>(cave + site + 5);
+        const auto relative = static_cast<std::int32_t>(target - from);
+        std::memcpy(cave + site + 1, &relative, sizeof(relative));
+    }
+    FlushInstructionCache(GetCurrentProcess(), cave, offset);
+    return cave;
+}
+
+bool UpdateTravelArrivalPatch() {
+    const bool enabled =
+        Runtime::travelArrivalFix.load(std::memory_order_relaxed);
+    if (!enabled) {
+        return SetExecutableBytes(g_travelArrivalLoad,
+                                  kTravelArrivalLoadOriginal.data(),
+                                  kTravelArrivalLoadOriginal.data(),
+                                  kTravelArrivalLoadOriginal.size(), false,
+                                  g_travelArrivalPatched,
+                                  "fast-travel arrival guard");
+    }
+    if (g_travelArrivalLoad == nullptr) {
+        return false;
+    }
+    if (g_travelArrivalCave == nullptr) {
+        g_travelArrivalCave = BuildTravelArrivalCave(
+            static_cast<std::uint8_t*>(g_game) + kCheckpointNodeOffset,
+            reinterpret_cast<std::uint8_t*>(g_game) + kTravelArrivalSkipRva);
+        if (g_travelArrivalCave == nullptr) {
+            Runtime::Log("Fast-travel arrival guard cave allocation failed.");
+            return false;
+        }
+        g_travelArrivalReplacement = kTravelArrivalLoadOriginal;
+        g_travelArrivalReplacement[0] = 0xE9;
+        const auto from = reinterpret_cast<std::uintptr_t>(g_travelArrivalLoad) +
+                          5;
+        const auto relative = static_cast<std::int32_t>(
+            reinterpret_cast<std::uintptr_t>(g_travelArrivalCave) - from);
+        std::memcpy(&g_travelArrivalReplacement[1], &relative,
+                    sizeof(relative));
+        g_travelArrivalReplacement[5] = 0x90;
+        g_travelArrivalReplacement[6] = 0x90;
+    }
+    const bool ok = SetExecutableBytes(
+        g_travelArrivalLoad, kTravelArrivalLoadOriginal.data(),
+        g_travelArrivalReplacement.data(), kTravelArrivalLoadOriginal.size(),
+        true, g_travelArrivalPatched, "fast-travel arrival guard");
+    char line[128]{};
+    std::snprintf(line, sizeof(line),
+                  "travel: arrival guard patched=%d cave=%p load=%p", ok ? 1 : 0,
+                  static_cast<void*>(g_travelArrivalCave),
+                  static_cast<void*>(g_travelArrivalLoad));
+    Runtime::AppendDiagnostic(line);
+    return ok;
 }
 
 bool UpdateEnvironmentCodePatches() {
@@ -679,6 +876,7 @@ void SynchronizeHotkeys() {
     g_ignoreIceKey.Synchronize();
     g_moneyMultiplierKey.Synchronize();
     g_stablePointKey.Synchronize();
+    g_travelKey.Synchronize();
 }
 
 // Logs every menu transition with its kind so a recorded tuner interaction can be
@@ -691,6 +889,163 @@ void __fastcall HookOpenMenu(void* game, std::uint32_t kind) {
     std::snprintf(line, sizeof(line), "open_menu kind=%u", kind);
     Runtime::AppendDiagnostic(line);
     g_originalOpenMenu(game, kind);
+}
+
+// Raises Game.open_travel_now, the same request byte the tuner uses. The
+// travel-map node consumes it and calls Game::open_menu(4) itself, in its own
+// context. The mod must NOT call open_menu directly: that sets current_menu
+// without building the menu UI and then blocks every later menu request.
+void RequestTravelMenu() {
+    if (g_game == nullptr) {
+        Runtime::AppendDiagnostic("travel: game pointer is null");
+        return;
+    }
+    std::uint32_t current = 0;
+    std::uint8_t request = 0;
+    __try {
+        const auto* const game = static_cast<const std::uint8_t*>(g_game);
+        current = *reinterpret_cast<const std::uint32_t*>(
+            game + kGameCurrentMenuOffset);
+        request = *reinterpret_cast<const std::uint8_t*>(
+            game + kGameOpenTravelNowOffset);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Runtime::AppendDiagnostic("travel: request read failed");
+        return;
+    }
+    if (current != 0) {
+        char line[96]{};
+        std::snprintf(line, sizeof(line),
+                      "travel: ignored, a menu is already open (%u)",
+                      current);
+        Runtime::AppendDiagnostic(line);
+        return;
+    }
+    if (request != 0) {
+        Runtime::AppendDiagnostic("travel: request already pending");
+        return;
+    }
+    __try {
+        *reinterpret_cast<std::uint8_t*>(
+            static_cast<std::uint8_t*>(g_game) + kGameOpenTravelNowOffset) = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Runtime::AppendDiagnostic("travel: request write failed");
+        return;
+    }
+    g_travelRequestFrames = 0;
+    g_travelRequestPending.store(true, std::memory_order_relaxed);
+    Runtime::Breadcrumb("ctrl3: open_travel_now raised");
+    Runtime::AppendDiagnostic("travel: open_travel_now raised");
+}
+
+// Reports whether the travel-map node consumed the request; if nothing consumed
+// it, clears the byte again so it cannot fire unexpectedly later.
+void ServicePendingTravelMenu() {
+    if (!g_travelRequestPending.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (g_game == nullptr) {
+        g_travelRequestPending.store(false, std::memory_order_relaxed);
+        return;
+    }
+    std::uint8_t request = 1;
+    std::uint32_t current = 0;
+    __try {
+        const auto* const game = static_cast<const std::uint8_t*>(g_game);
+        request = *reinterpret_cast<const std::uint8_t*>(
+            game + kGameOpenTravelNowOffset);
+        current = *reinterpret_cast<const std::uint32_t*>(
+            game + kGameCurrentMenuOffset);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_travelRequestPending.store(false, std::memory_order_relaxed);
+        return;
+    }
+    if (request == 0) {
+        char line[140]{};
+        std::snprintf(line, sizeof(line),
+                      "travel: request consumed after %u frames, menu=%u, "
+                      "pre_sim_calls=%u",
+                      g_travelRequestFrames, current, g_travelPreSimCalls);
+        Runtime::Breadcrumb("travel: request consumed by the game");
+        Runtime::AppendDiagnostic(line);
+        g_travelRequestPending.store(false, std::memory_order_relaxed);
+        g_travelRequestFrames = 0;
+        return;
+    }
+    if (++g_travelRequestFrames > 180) {
+        __try {
+            *reinterpret_cast<std::uint8_t*>(
+                static_cast<std::uint8_t*>(g_game) + kGameOpenTravelNowOffset) =
+                0;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        char line[140]{};
+        std::snprintf(line, sizeof(line),
+                      "travel: request NOT consumed (pre_sim_calls=%u) - the "
+                      "travel-map node is not running here",
+                      g_travelPreSimCalls);
+        Runtime::Breadcrumb("travel: request timed out");
+        Runtime::AppendDiagnostic(line);
+        g_travelRequestPending.store(false, std::memory_order_relaxed);
+        g_travelRequestFrames = 0;
+    }
+}
+
+// Arrival fix: when the travel started outside a checkpoint, Mio::Checkpoint::node
+// is null and the arrival step would dereference a stale destination pointer.
+// Zeroing dest_checkpoint hands the decision back to the game, which re-resolves
+// it from fast_travel_id through find_checkpoint() and validates the result.
+void __fastcall HookUpdateFastTravels(void* game) {
+    if (game != nullptr) {
+        __try {
+            auto* const bytes = static_cast<std::uint8_t*>(game);
+            const int state = *reinterpret_cast<const int*>(
+                bytes + kGameFastTravelOffset + kFastTravelStateOffset);
+            const void* const node = *reinterpret_cast<void* const*>(
+                bytes + kCheckpointNodeOffset);
+            auto* const dest = reinterpret_cast<void**>(
+                bytes + kGameFastTravelOffset + kFastTravelDestCheckpointOffset);
+            const std::uint32_t idSize = *reinterpret_cast<const std::uint32_t*>(
+                bytes + kGameFastTravelOffset + kFastTravelIdSizeOffset);
+            if (state == 0) {
+                g_arrivalDestDropped = false;
+            }
+            if (state == 2 && node == nullptr && *dest != nullptr &&
+                !g_arrivalDestDropped) {
+                g_arrivalDestDropped = true;
+                char line[192]{};
+                std::snprintf(line, sizeof(line),
+                              "travel: arrival without checkpoint, dropping "
+                              "dest=%p (id_size=%u)",
+                              *dest, idSize);
+                Runtime::Breadcrumb(line);
+                Runtime::AppendDiagnostic(line);
+                *dest = nullptr;
+            } else if (state != 0 && g_fastTravelLogBudget > 0) {
+                --g_fastTravelLogBudget;
+                char line[192]{};
+                std::snprintf(line, sizeof(line),
+                              "travel: state=%d node=%p dest=%p id_size=%u",
+                              state, node, *dest, idSize);
+                Runtime::AppendDiagnostic(line);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    g_originalUpdateFastTravels(game);
+}
+
+// Read-only probe: counts Travel_map::pre_sim_update calls, so the log shows
+// whether that node runs at the player's current location.
+void __fastcall HookTravelPreSimUpdate(void* travelMap, void* node) {
+    ++g_travelPreSimCalls;
+    const std::uint32_t calls = g_travelPreSimCalls;
+    if (calls == 1 || (calls % 600) == 0) {
+        char line[96]{};
+        std::snprintf(line, sizeof(line), "travel: pre_sim_update calls=%u",
+                      calls);
+        Runtime::AppendDiagnostic(line);
+    }
+    g_originalTravelPreSimUpdate(travelMap, node);
 }
 
 // Kind_menu values recorded from a real tuner interaction: 4 = travel map,
@@ -761,17 +1116,23 @@ void HandleHotkeys() {
     if (g_infiniteJumpKey.Pressed()) {
         ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
     }
-    if (g_zeroEnergyKey.Pressed()) {
+    if (g_travelKey.Pressed()) {
         if (controlDown) {
+            ProbeTravelMap();
+            RequestTravelMenu();
+        }
+    }
+    if (g_zeroEnergyKey.Pressed()) {
+        if (controlDown && kEnableLoadoutEditor) {
             g_loadoutEditorOpen = !g_loadoutEditorOpen;
             Runtime::Log(g_loadoutEditorOpen ? "Loadout editor opened."
                                              : "Loadout editor closed.");
-        } else {
+        } else if (!controlDown) {
             ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
         }
     }
 
-    if (g_loadoutEditorOpen) {
+    if (kEnableLoadoutEditor && g_loadoutEditorOpen) {
         if (g_editorUpKey.Pressed()) {
             g_loadoutIndex = (std::max)(0, g_loadoutIndex - 1);
         }
@@ -1239,7 +1600,7 @@ void DrawPanel() {
     const bool liveMapAvailable = g_revealExploredFog != nullptr;
 
     std::array<std::string, 10> leftRows;
-    std::array<std::string, 7> rightRows;
+    std::array<std::string, 6> rightRows;
     char buffer[192]{};
 
     std::snprintf(buffer, sizeof(buffer),
@@ -1319,14 +1680,9 @@ void DrawPanel() {
                                                      : disabledLabel));
     rightRows[2] = buffer;
     std::snprintf(buffer, sizeof(buffer), "%s",
-                  useChinese ? "Ctrl+3  传送（暂不可用）"
-                             : "Ctrl+3  Travel (unavailable)");
+                  useChinese ? "Ctrl+K  传送（原生传送图）"
+                             : "Ctrl+K  Travel (native map)");
     rightRows[3] = buffer;
-    std::snprintf(buffer, sizeof(buffer), "%s",
-                  useChinese ? "Ctrl+4  装卸护符（任意位置）"
-                             : "Ctrl+4  Edit trinkets anywhere");
-    rightRows[4] = buffer;
-
     const bool forceAnalyzerHud =
         Runtime::forceAnalyzerHud.load(std::memory_order_relaxed);
     const bool forceTrinketEdit =
@@ -1335,16 +1691,15 @@ void DrawPanel() {
                   useChinese ? "Ctrl+5  敌人血量常驻：%s"
                              : "Ctrl+5  Enemy health bars: %s",
                   forceAnalyzerHud ? enabledLabel : disabledLabel);
-    rightRows[5] = buffer;
+    rightRows[4] = buffer;
 
     std::snprintf(buffer, sizeof(buffer),
                   useChinese ? "Ctrl+6  任意位置编辑护符：%s"
                              : "Ctrl+6  Edit trinkets anywhere: %s",
-                  (g_trinketEditStateCheck == nullptr ||
-                   g_trinketEditSwapCheck == nullptr)
+                  g_trinketEditGate == nullptr
                       ? "N/A"
                       : (forceTrinketEdit ? enabledLabel : disabledLabel));
-    rightRows[6] = buffer;
+    rightRows[5] = buffer;
 
     ImFont* const panelFont =
         useChinese ? ResolveChinesePanelFont() : nullptr;
@@ -1427,12 +1782,11 @@ void DrawPanel() {
                   leftColors[index], leftRows[index].c_str());
     }
 
-    const std::array<std::uint32_t, 7> rightColors{
+    const std::array<std::uint32_t, 6> rightColors{
         reducedCharmCost ? enabledColor : disabledColor,
         forceSelfAwarenessHud ? enabledColor : disabledColor,
         liveMapAvailable && liveMapReveal ? enabledColor : disabledColor,
         disabledColor,
-        g_equipTrinket != nullptr ? titleColor : disabledColor,
         forceAnalyzerHud ? enabledColor : disabledColor,
         forceTrinketEdit ? enabledColor : disabledColor,
     };
@@ -1450,6 +1804,23 @@ void DrawPanel() {
 }
 
 void __fastcall HookMapUpdateGameplay() {
+    ServicePendingTravelMenu();
+    if (g_game != nullptr) {
+        __try {
+            const auto* game = static_cast<const std::uint8_t*>(g_game);
+            const int state = *reinterpret_cast<const int*>(
+                game + kGameFastTravelOffset + kFastTravelStateOffset);
+            if (state != g_lastTravelState) {
+                char line[80]{};
+                std::snprintf(line, sizeof(line), "travel: state %d -> %d",
+                              g_lastTravelState, state);
+                Runtime::Breadcrumb(line);
+                Runtime::AppendDiagnostic(line);
+                g_lastTravelState = state;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
     if (g_revealExploredFog != nullptr && g_game != nullptr &&
         Runtime::liveMapReveal.load(std::memory_order_relaxed) &&
         Runtime::hooksReady.load(std::memory_order_relaxed)) {
@@ -1461,7 +1832,7 @@ void __fastcall HookMapUpdateGameplay() {
 void HookImGuiRender() {
     HandleHotkeys();
     DrawPanel();
-    if (g_loadoutEditorOpen) {
+    if (kEnableLoadoutEditor && g_loadoutEditorOpen) {
         DrawLoadoutOverlay();
     }
     LogDiagnostics();
@@ -1680,6 +2051,158 @@ bool __fastcall HookMioHasTrinketSlow(void* mio, const GameString& trinket) {
 
 // Reads Hud::opacity through the same chain Game::update_camera uses:
 // game -> game.hud (TNode<Hud>) -> payload at +0x78 -> float at +0x10.
+// Read-only diagnostics: dump the fast-travel table. No game state is written.
+void ProbeTravelMap() {
+    if (g_game == nullptr) {
+        Runtime::AppendDiagnostic("travel: game pointer is null");
+        return;
+    }
+    char line[256]{};
+    __try {
+        const auto* game = static_cast<const std::uint8_t*>(g_game);
+        const int fastTravelState =
+            *reinterpret_cast<const int*>(game + kGameFastTravelOffset +
+                                          kFastTravelStateOffset);
+        void* const node =
+            *reinterpret_cast<void* const*>(game + kGameTravelMapOffset);
+        std::snprintf(line, sizeof(line),
+                      "travel: state=%d node=%p", fastTravelState, node);
+        Runtime::AppendDiagnostic(line);
+        if (node == nullptr) {
+            return;
+        }
+        const auto* map = *reinterpret_cast<const std::uint8_t* const*>(
+            static_cast<const std::uint8_t*>(node) + kTravelNodePayloadOffset);
+        std::snprintf(line, sizeof(line), "travel: payload=%p", map);
+        Runtime::AppendDiagnostic(line);
+        if (map == nullptr) {
+            return;
+        }
+        const int initialized = *reinterpret_cast<const std::uint8_t*>(
+            map + kTravelMapInitializedOffset);
+        const std::uint32_t count = *reinterpret_cast<const std::uint32_t*>(
+            map + kTravelMapCheckpointsOffset);
+        const std::uint32_t capacity =
+            *reinterpret_cast<const std::uint32_t*>(
+                map + kTravelMapCheckpointsOffset + 4);
+        const void* const data =
+            *reinterpret_cast<void* const*>(map + kTravelMapCheckpointsOffset + 8);
+        std::snprintf(line, sizeof(line),
+                      "travel: initialized=%d count=%u capacity=%u data=%p",
+                      initialized, count, capacity, data);
+        Runtime::AppendDiagnostic(line);
+        if (data == nullptr || count == 0 || count > 4096) {
+            return;
+        }
+        const auto* base = static_cast<const std::uint8_t*>(data);
+        const std::uint32_t shown = count < 40 ? count : 40;
+        for (std::uint32_t index = 0; index < shown; ++index) {
+            const std::uint8_t* entry =
+                base + (static_cast<std::size_t>(index) *
+                        kTravelCheckpointStride);
+            const char* id = *reinterpret_cast<const char* const*>(
+                entry + kTravelCheckpointIdOffset);
+            std::uint32_t idSize = *reinterpret_cast<const std::uint32_t*>(
+                entry + kTravelCheckpointIdOffset + 8);
+            if (id == nullptr) {
+                id = "";
+                idSize = 0;
+            }
+            if (idSize > 60) {
+                idSize = 60;
+            }
+            const float* pos = reinterpret_cast<const float*>(
+                entry + kTravelCheckpointWorldPosOffset);
+            const void* gameObject = *reinterpret_cast<void* const*>(
+                entry + kTravelCheckpointInGameObjectOffset);
+            const int discovered = *reinterpret_cast<const std::uint8_t*>(
+                entry + kTravelCheckpointDiscoveredOffset);
+            const int canTravel = *reinterpret_cast<const std::uint8_t*>(
+                entry + kTravelCheckpointCanTravelOffset);
+            std::snprintf(line, sizeof(line),
+                          "travel[%u] id=%.*s discovered=%d can=%d "
+                          "pos=(%.1f,%.1f,%.1f) obj=%p",
+                          index, static_cast<int>(idSize), id, discovered,
+                          canTravel, static_cast<double>(pos[0]),
+                          static_cast<double>(pos[1]),
+                          static_cast<double>(pos[2]), gameObject);
+            Runtime::AppendDiagnostic(line);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Runtime::AppendDiagnostic("travel: probe raised an exception");
+    }
+}
+
+// Dumped into crash.log by the unhandled-exception filter.
+void WriteCrashState(MioQol::Runtime::CrashEmitFn emit) {
+    if (emit == nullptr) {
+        return;
+    }
+    char line[200]{};
+    std::snprintf(line, sizeof(line),
+                  "flags hud=%d ana=%d edit=%d map=%d editor=%d",
+                  ForceSelfAwarenessHud() ? 1 : 0, ForceAnalyzerHud() ? 1 : 0,
+                  Runtime::forceTrinketEdit.load(std::memory_order_relaxed) ? 1
+                                                                          : 0,
+                  Runtime::liveMapReveal.load(std::memory_order_relaxed) ? 1 : 0,
+                  g_loadoutEditorOpen ? 1 : 0);
+    emit(line);
+    if (g_game == nullptr) {
+        emit("game=null");
+        return;
+    }
+    __try {
+        const auto* game = static_cast<const std::uint8_t*>(g_game);
+        std::snprintf(line, sizeof(line), "menu current=%u next=%u",
+                      *reinterpret_cast<const std::uint32_t*>(
+                          game + kGameCurrentMenuOffset),
+                      *reinterpret_cast<const std::uint32_t*>(
+                          game + kGameNextMenuOffset));
+        emit(line);
+        const auto fastTravel = game + kGameFastTravelOffset;
+        const float* dest =
+            reinterpret_cast<const float*>(fastTravel + 12);
+        std::snprintf(line, sizeof(line),
+                      "fast_travel state=%d dest=(%.1f,%.1f,%.1f) "
+                      "dest_checkpoint=%p start_checkpoint=%p id_size=%u",
+                      *reinterpret_cast<const int*>(fastTravel +
+                                                    kFastTravelStateOffset),
+                      static_cast<double>(dest[0]),
+                      static_cast<double>(dest[1]),
+                      static_cast<double>(dest[2]),
+                      *reinterpret_cast<void* const*>(fastTravel + 0x20),
+                      *reinterpret_cast<void* const*>(fastTravel + 0x18),
+                      *reinterpret_cast<const std::uint32_t*>(fastTravel + 0x28 + 8));
+        emit(line);
+        void* const travelNode =
+            *reinterpret_cast<void* const*>(game + kGameTravelMapOffset);
+        std::snprintf(line, sizeof(line), "travel_map node=%p", travelNode);
+        emit(line);
+        if (travelNode != nullptr) {
+            const auto* map = *reinterpret_cast<const std::uint8_t* const*>(
+                static_cast<const std::uint8_t*>(travelNode) +
+                kTravelNodePayloadOffset);
+            std::snprintf(line, sizeof(line),
+                          "travel_map payload=%p initialized=%d count=%u",
+                          map, map != nullptr
+                                   ? *reinterpret_cast<const std::uint8_t*>(
+                                         map + kTravelMapInitializedOffset)
+                                   : -1,
+                          map != nullptr
+                              ? *reinterpret_cast<const std::uint32_t*>(
+                                    map + kTravelMapCheckpointsOffset)
+                              : 0U);
+            emit(line);
+        }
+        std::snprintf(line, sizeof(line), "checkpoint state=%d node=%p",
+                      *reinterpret_cast<const int*>(game + 0x1528),
+                      *reinterpret_cast<void* const*>(game + 0x1530));
+        emit(line);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        emit("state dump raised an exception");
+    }
+}
+
 float CurrentHudOpacity() {
     HMODULE game = GetModuleHandleW(nullptr);
     if (game == nullptr) {
@@ -2301,14 +2824,17 @@ bool Install() {
         g_getFontSize = reinterpret_cast<GetFontSizeFn>(getFontSizeTarget);
     }
 
-    g_trinketEditStateCheck = ResolveCodePatchBytes(
-        game, imageSize, kTrinketEditStateCheckRva,
-        kTrinketEditStateCheckOriginal, "trinket edit gate (state)");
-    g_trinketEditSwapCheck = ResolveCodePatchBytes(
-        game, imageSize, kTrinketEditSwapCheckRva,
-        kTrinketEditSwapCheckOriginal, "trinket edit gate (swap)");
-    if (g_trinketEditStateCheck == nullptr ||
-        g_trinketEditSwapCheck == nullptr) {
+    g_travelArrivalLoad = ResolveCodePatchBytes(
+        game, imageSize, kTravelArrivalLoadRva, kTravelArrivalLoadOriginal,
+        "fast-travel arrival guard");
+    if (g_travelArrivalLoad == nullptr) {
+        Runtime::Log("Fast-travel arrival fix is unavailable on this build; "
+                     "travelling from outside a checkpoint may crash.");
+    }
+    g_trinketEditGate = ResolveCodePatchBytes(
+        game, imageSize, kTrinketEditGateRva, kTrinketEditGateOriginal,
+        "trinket edit gate");
+    if (g_trinketEditGate == nullptr) {
         Runtime::Log("Edit-trinkets-anywhere is unavailable on this build; "
                      "the remaining hooks stay enabled.");
     }
@@ -2330,6 +2856,18 @@ bool Install() {
         std::array<std::uint8_t, 16>{0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83,
                                      0xEC, 0x48, 0x48, 0x8B, 0x05, 0x48, 0x10,
                                      0x6D, 0x00});
+    const auto travelPreSimTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kTravelPreSimUpdateMethod,
+        kTravelPreSimUpdateRva,
+        std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41,
+                                     0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81,
+                                     0xEC, 0xF8});
+    const auto updateFastTravelsTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kUpdateFastTravelsMethod,
+        kUpdateFastTravelsRva,
+        std::array<std::uint8_t, 16>{0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81,
+                                     0xEC, 0xF8, 0x00, 0x00, 0x00, 0x0F, 0x29,
+                                     0xB4, 0x24});
     if (equipTrinketTarget != nullptr && unequipTrinketTarget != nullptr) {
         g_equipTrinket = reinterpret_cast<EquipTrinketFn>(equipTrinketTarget);
         g_unequipTrinket =
@@ -2600,6 +3138,30 @@ bool Install() {
         Runtime::Log("Map fog refresh hook could not be created; "
                      "the remaining hooks stay enabled.");
     }
+    if (updateFastTravelsTarget != nullptr &&
+        !CreateHook(updateFastTravelsTarget,
+                    reinterpret_cast<void*>(HookUpdateFastTravels),
+                    reinterpret_cast<void**>(&g_originalUpdateFastTravels),
+                    created)) {
+        Runtime::Log("Fast-travel arrival hook could not be created; staying "
+                     "on the code-cave guard only.");
+    }
+    {
+        char line[128]{};
+        std::snprintf(line, sizeof(line),
+                      "travel: arrival hook installed=%d (target=%p)",
+                      updateFastTravelsTarget != nullptr ? 1 : 0,
+                      updateFastTravelsTarget);
+        Runtime::AppendDiagnostic(line);
+    }
+    if (travelPreSimTarget != nullptr &&
+        !CreateHook(travelPreSimTarget,
+                    reinterpret_cast<void*>(HookTravelPreSimUpdate),
+                    reinterpret_cast<void**>(&g_originalTravelPreSimUpdate),
+                    created)) {
+        Runtime::Log("Travel pre_sim_update probe hook could not be created; "
+                     "the remaining hooks stay enabled.");
+    }
 
     status = EnableHooks(created);
     if (status != MH_OK) {
@@ -2621,6 +3183,11 @@ bool Install() {
         Runtime::Log("Edit-trinkets-anywhere patch could not be applied.");
     }
 
+    if (!UpdateTravelArrivalPatch()) {
+        Runtime::Log("Fast-travel arrival fix could not be applied.");
+    }
+
+    Runtime::SetCrashStateWriter(&WriteCrashState);
     Runtime::hooksReady.store(true, std::memory_order_release);
     Runtime::SetHookError(L"");
     Runtime::Log("Hooks installed: trinket cost, no-hit, zero damage, "

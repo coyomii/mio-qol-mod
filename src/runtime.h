@@ -28,6 +28,7 @@ extern std::atomic_bool ignoreIce;
 extern std::atomic_bool forceSelfAwarenessHud;
 extern std::atomic_bool forceAnalyzerHud;
 extern std::atomic_bool forceTrinketEdit;
+extern std::atomic_bool travelArrivalFix;
 extern std::atomic_bool liveMapReveal;
 extern std::atomic_uint32_t moneyMultiplierIndex;
 extern std::atomic_bool overlayVisible;
@@ -40,6 +41,17 @@ void Log(const char* message);
 void Log(const std::string& message);
 
 void AppendDiagnostic(const char* message);
+
+// Ring buffer of the last actions, dumped into crash.log.
+void Breadcrumb(const char* text);
+
+// Crash-time game state dump: the writer formats lines and hands them to emit.
+using CrashEmitFn = void (*)(const char* line);
+using CrashStateWriterFn = void (*)(CrashEmitFn emit);
+void SetCrashStateWriter(CrashStateWriterFn writer);
+
+// Installs the unhandled-exception filter that writes crash.log.
+void InstallCrashHandler();
 
 void SetHookError(std::wstring message);
 std::wstring HookError();
