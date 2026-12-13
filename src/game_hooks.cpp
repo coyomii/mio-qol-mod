@@ -243,6 +243,10 @@ std::uint8_t* g_mio = nullptr;
 void* g_combatSystem = nullptr;
 void* g_game = nullptr;
 RevealExploredFogFn g_revealExploredFog = nullptr;
+std::size_t g_openTravelOffset = 0;
+std::size_t g_openTrinketsOffset = 0;
+std::size_t g_shieldPointsOffset = 0;
+std::size_t g_additionalShieldsOffset = 0;
 MapUpdateGameplayFn g_originalMapUpdateGameplay = nullptr;
 CombatHitArray* g_combatHits = nullptr;
 std::uintptr_t g_mioNodeOffset = 0;
@@ -281,6 +285,17 @@ constexpr std::size_t kHudOpacityOffset = 0x10;
 // without touching normal gameplay frames at all.
 constexpr std::uintptr_t kRevealExploredFogRva = 0x5E3380;
 constexpr std::uintptr_t kMapUpdateGameplayRva = 0xA2C1A0;
+
+// "Open this menu right now" request bytes in the Game object. The game
+// itself acts on them next frame, which is exactly what a tuner / checkpoint
+// interaction does, so no hook is needed for the quick menus.
+constexpr std::size_t kGameOpenTrinketsOffset = 0x27238;
+constexpr std::size_t kGameOpenTravelOffset = 0x2723B;
+
+// Mio::Life::shield_points / additional_shields are plain signed chars.
+constexpr std::uintptr_t kMioLifeRva = 0x520;
+constexpr std::uintptr_t kLifeShieldPointsRva = 0x264;
+constexpr std::uintptr_t kLifeAdditionalShieldsRva = 0x270;
 
 constexpr char kTrinketCostMethod[] =
     "int __cdecl trinket_slot_cost(struct String const &)";
@@ -548,6 +563,16 @@ void SynchronizeHotkeys() {
     g_stablePointKey.Synchronize();
 }
 
+void RequestGameMenu(std::size_t flagOffset, const char* label) {
+    if (g_game == nullptr || flagOffset == 0) {
+        Runtime::Log(std::string(label) + " is unavailable on this build.");
+        return;
+    }
+    *reinterpret_cast<bool*>(static_cast<std::uint8_t*>(g_game) + flagOffset) =
+        true;
+    Runtime::Log(std::string(label) + " requested.");
+}
+
 void HandleHotkeys() {
     if (!g_keysInitialized) {
         SynchronizeHotkeys();
@@ -588,10 +613,18 @@ void HandleHotkeys() {
         }
     }
     if (g_infiniteJumpKey.Pressed()) {
-        ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
+        if (controlDown) {
+            RequestGameMenu(g_openTravelOffset, "Travel map");
+        } else {
+            ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
+        }
     }
     if (g_zeroEnergyKey.Pressed()) {
-        ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
+        if (controlDown) {
+            RequestGameMenu(g_openTrinketsOffset, "Trinket menu");
+        } else {
+            ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
+        }
     }
     if (g_damageMultiplierKey.Pressed()) {
         CycleDamageMultiplierSetting();
@@ -764,10 +797,16 @@ void DrawPanel() {
     }
 
     constexpr float margin = 16.0F;
-    constexpr float desiredPanelWidth = 560.0F;
-    constexpr float panelHeight = 398.0F;
+    constexpr float desiredPanelWidth = 720.0F;
+    constexpr float rightColumnWidth = 300.0F;
+    constexpr float twoColumnHeight = 310.0F;
+    constexpr float stackedHeight = 430.0F;
+    constexpr float rowStep = 26.0F;
+
     const float panelWidth =
         (std::min)(desiredPanelWidth, workSize.x - (margin * 2.0F));
+    const bool twoColumns = panelWidth >= 640.0F;
+    const float panelHeight = twoColumns ? twoColumnHeight : stackedHeight;
     if (panelWidth < 360.0F ||
         workSize.y < panelHeight + (margin * 2.0F)) {
         return;
@@ -784,10 +823,10 @@ void DrawPanel() {
     const bool useChinese = Runtime::UseSimplifiedChinese();
     ImFont* const panelFont =
         useChinese ? ResolveChinesePanelFont() : nullptr;
-    const auto addLine = [drawList, panelX, panelY, panelFont](
-                             float relativeY, std::uint32_t color,
-                             const char* text) {
-        const ImVec2 position{panelX + 14.0F, panelY + relativeY};
+    const auto addLineAt = [drawList, panelY, panelFont](
+                               float x, float relativeY, std::uint32_t color,
+                               const char* text) {
+        const ImVec2 position{x, panelY + relativeY};
         if (panelFont != nullptr && g_addTextWithFont != nullptr) {
             g_addTextWithFont(drawList, panelFont, kChinesePanelFontSize,
                               position, color, text, nullptr, 0.0F, nullptr);
@@ -795,6 +834,11 @@ void DrawPanel() {
             g_addText(drawList, position, color, text, nullptr);
         }
     };
+    const float leftX = panelX + 14.0F;
+    const float rightX =
+        twoColumns ? (panelX + panelWidth - rightColumnWidth) : leftX;
+    const float leftY = 42.0F;
+    const float rightY = twoColumns ? 42.0F : 276.0F;
 
     constexpr std::uint32_t titleColor = ImColor(125, 211, 252);
     constexpr std::uint32_t enabledColor = ImColor(74, 222, 128);
@@ -803,9 +847,9 @@ void DrawPanel() {
 
     const char* const enabledLabel = useChinese ? "开" : "ON";
     const char* const disabledLabel = useChinese ? "关" : "OFF";
-    addLine(14.0F, titleColor,
-            useChinese ? "MIO QoL Mod by fiufa  |  0：隐藏/显示面板"
-                       : "MIO QoL Mod by fiufa  |  0: hide/show panel");
+    addLineAt(leftX, 14.0F, titleColor,
+              useChinese ? "MIO QoL Mod by fiufa  |  0：隐藏/显示面板"
+                         : "MIO QoL Mod by fiufa  |  0: hide/show panel");
 
     const bool noHit = Runtime::noHit.load(std::memory_order_relaxed);
     const bool zeroDamage =
@@ -826,108 +870,127 @@ void DrawPanel() {
                   useChinese ? "1  忽略受伤判定：%s"
                              : "1  Ignore hit detection: %s",
                   noHit ? enabledLabel : disabledLabel);
-    addLine(42.0F, noHit ? enabledColor : disabledColor, line);
+    addLineAt(leftX, leftY, noHit ? enabledColor : disabledColor, line);
 
     std::snprintf(line, sizeof(line),
                   useChinese ? "2  不会受到伤害：%s"
                              : "2  Zero incoming combat damage: %s",
                   zeroDamage ? enabledLabel : disabledLabel);
-    addLine(68.0F, zeroDamage ? enabledColor : disabledColor, line);
+    addLineAt(leftX, leftY + rowStep, zeroDamage ? enabledColor : disabledColor,
+              line);
 
     std::snprintf(line, sizeof(line),
                   useChinese ? "3  无限二段跳：%s"
                              : "3  Infinite double jump: %s",
                   infiniteJump ? enabledLabel : disabledLabel);
-    addLine(94.0F, infiniteJump ? enabledColor : disabledColor, line);
+    addLineAt(leftX, leftY + rowStep * 2.0F,
+              infiniteJump ? enabledColor : disabledColor, line);
 
     std::snprintf(line, sizeof(line),
                   useChinese ? "4  能量消耗为 0：%s"
                              : "4  Zero energy cost: %s",
                   zeroEnergy ? enabledLabel : disabledLabel);
-    addLine(120.0F, zeroEnergy ? enabledColor : disabledColor, line);
+    addLineAt(leftX, leftY + rowStep * 3.0F,
+              zeroEnergy ? enabledColor : disabledColor, line);
 
     std::snprintf(line, sizeof(line),
                   useChinese ? "5  调整伤害倍率：%s"
                              : "5  Outgoing damage: %s",
                   kOutgoingDamageMultiplierLabels[multiplierIndex]);
-    addLine(146.0F,
-            multiplierIndex == 1 ? disabledColor : enabledColor, line);
+    addLineAt(leftX, leftY + rowStep * 4.0F,
+              multiplierIndex == 1 ? disabledColor : enabledColor, line);
 
     std::snprintf(line, sizeof(line),
                   useChinese ? "6  忽略风力影响：%s"
                              : "6  Ignore wind: %s",
                   ignoreWind ? enabledLabel : disabledLabel);
-    addLine(172.0F, ignoreWind ? enabledColor : disabledColor, line);
+    addLineAt(leftX, leftY + rowStep * 5.0F,
+              ignoreWind ? enabledColor : disabledColor, line);
 
     std::snprintf(line, sizeof(line),
                   useChinese ? "7  忽略冰面影响：%s"
                              : "7  Ignore ice surfaces: %s",
                   ignoreIce ? enabledLabel : disabledLabel);
-    addLine(198.0F, ignoreIce ? enabledColor : disabledColor, line);
+    addLineAt(leftX, leftY + rowStep * 6.0F,
+              ignoreIce ? enabledColor : disabledColor, line);
 
     std::snprintf(line, sizeof(line),
                   useChinese ? "8  调整金钱倍率：%s"
                              : "8  Money multiplier: %s",
                   kMoneyMultiplierLabels[moneyIndex]);
-    addLine(224.0F, moneyIndex == 0 ? disabledColor : enabledColor, line);
+    addLineAt(leftX, leftY + rowStep * 7.0F,
+              moneyIndex == 0 ? disabledColor : enabledColor, line);
 
     if (g_stablePointHoldProgress > 0.0F) {
         const int percentage = static_cast<int>(
             std::lround(g_stablePointHoldProgress * 100.0F));
         std::snprintf(line, sizeof(line),
-                      useChinese ? "9  长按重置位置：%d%%"
-                                 : "9  Hold to return to stable point: %d%%",
+                      useChinese ? "9  长按重置（扣全部血量）：%d%%"
+                                 : "9  Hold to reset (all shields): %d%%",
                       percentage);
     } else {
         std::snprintf(line, sizeof(line), "%s",
-                      useChinese ? "9  长按重置位置：就绪"
-                                 : "9  Hold to return to stable point: ready");
+                      useChinese ? "9  长按重置（扣全部血量）：就绪"
+                                 : "9  Hold to reset (all shields): ready");
     }
-    addLine(250.0F,
-            g_stablePointHoldProgress > 0.0F ? warningColor : disabledColor,
-            line);
+    addLineAt(leftX, leftY + rowStep * 8.0F,
+              g_stablePointHoldProgress > 0.0F ? warningColor : disabledColor,
+              line);
 
     const bool reducedCharmCost =
         Runtime::reducedCharmCost.load(std::memory_order_relaxed);
     std::snprintf(line, sizeof(line),
-                  useChinese ? "Ctrl+0 护符槽位消耗 /5：%s"
+                  useChinese ? "Ctrl+0  护符槽位消耗 /5：%s"
                              : "Ctrl+0  Charm slot cost /5: %s",
                   reducedCharmCost ? enabledLabel : disabledLabel);
-    addLine(276.0F, reducedCharmCost ? enabledColor : disabledColor, line);
+    addLineAt(rightX, rightY, reducedCharmCost ? enabledColor : disabledColor,
+              line);
 
     const bool forceSelfAwarenessHud =
         Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed);
     std::snprintf(line, sizeof(line),
-                  useChinese ? "Ctrl+1 自我意识血量面板常驻：%s"
+                  useChinese ? "Ctrl+1  自我意识常驻：%s"
                              : "Ctrl+1  Self-Awareness HUD: %s",
                   forceSelfAwarenessHud ? enabledLabel : disabledLabel);
-    addLine(302.0F,
-            forceSelfAwarenessHud ? enabledColor : disabledColor, line);
+    addLineAt(rightX, rightY + rowStep,
+              forceSelfAwarenessHud ? enabledColor : disabledColor, line);
 
     const bool liveMapReveal =
         Runtime::liveMapReveal.load(std::memory_order_relaxed);
     const bool liveMapAvailable = g_revealExploredFog != nullptr;
     std::snprintf(line, sizeof(line),
-                  useChinese ? "Ctrl+2 打开地图时刷新迷雾：%s"
+                  useChinese ? "Ctrl+2  打开地图时刷新迷雾：%s"
                              : "Ctrl+2  Refresh fog on map open: %s",
                   !liveMapAvailable ? "N/A"
                                     : (liveMapReveal ? enabledLabel
                                                      : disabledLabel));
-    addLine(328.0F,
-            liveMapAvailable && liveMapReveal ? enabledColor
-                                              : disabledColor,
-            line);
+    addLineAt(rightX, rightY + rowStep * 2.0F,
+              liveMapAvailable && liveMapReveal ? enabledColor
+                                                : disabledColor,
+              line);
+
+    std::snprintf(line, sizeof(line),
+                  useChinese ? "Ctrl+3  打开传送图%s"
+                             : "Ctrl+3  Open travel map%s",
+                  g_openTravelOffset != 0 ? "" : "（N/A）");
+    addLineAt(rightX, rightY + rowStep * 3.0F,
+              g_openTravelOffset != 0 ? titleColor : disabledColor, line);
+
+    std::snprintf(line, sizeof(line),
+                  useChinese ? "Ctrl+4  打开护符菜单%s"
+                             : "Ctrl+4  Open trinket menu%s",
+                  g_openTrinketsOffset != 0 ? "" : "（N/A）");
+    addLineAt(rightX, rightY + rowStep * 4.0F,
+              g_openTrinketsOffset != 0 ? titleColor : disabledColor, line);
 
     if (noHit && zeroDamage) {
-        addLine(354.0F, warningColor,
-                useChinese ? "提示：忽略受伤判定优先于战斗伤害为 0。"
-                           : "Note: ignore hit detection takes priority over zero damage.");
+        addLineAt(leftX, twoColumns ? 280.0F : 406.0F, warningColor,
+                  useChinese
+                      ? "提示：忽略受伤判定优先于战斗伤害为 0。"
+                      : "Note: ignore hit detection takes priority over zero damage.");
     }
 }
 
-// Runs at the top of every map-screen update: commit whatever fog has piled up
-// since the last commit, so the map reflects the walked area immediately.
-// The call is cheap when nothing is buffered (the game early-outs).
 void __fastcall HookMapUpdateGameplay() {
     if (g_revealExploredFog != nullptr && g_game != nullptr &&
         Runtime::liveMapReveal.load(std::memory_order_relaxed) &&
@@ -1199,6 +1262,18 @@ void TriggerStablePointReturn() {
     if (playerNode == nullptr) {
         Runtime::Log("Stable-point return skipped: player node is missing.");
         return;
+    }
+
+    // The reset used to consume a single shield layer. Clear every layer first so
+    // the same game path respawns Mio at the stable point with no protection left.
+    if (g_shieldPointsOffset != 0) {
+        auto* const mioBytes = static_cast<std::uint8_t*>(g_mio);
+        *reinterpret_cast<std::int8_t*>(mioBytes + g_shieldPointsOffset) = 0;
+        if (g_additionalShieldsOffset != 0) {
+            *reinterpret_cast<std::int8_t*>(mioBytes + g_additionalShieldsOffset) =
+                0;
+        }
+        Runtime::Log("Stable-point return consumes all shield layers.");
     }
 
     g_allowForcedPlatformDamage = true;
@@ -1656,6 +1731,36 @@ bool Install() {
         std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
                                      0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
                                      0x48, 0x81, 0xEC, 0x28});
+    const std::uintptr_t openTrinketsOffset =
+        getVariableOffset("Game", "open_trinkets_now");
+    const std::uintptr_t openTravelOffset =
+        getVariableOffset("Game", "open_travel_now");
+    if (openTrinketsOffset == kGameOpenTrinketsOffset &&
+        openTravelOffset == kGameOpenTravelOffset) {
+        g_openTrinketsOffset = static_cast<std::size_t>(openTrinketsOffset);
+        g_openTravelOffset = static_cast<std::size_t>(openTravelOffset);
+    } else {
+        Runtime::Log("Quick travel / trinket menu hotkeys are unavailable on "
+                     "this build; the remaining hooks stay enabled.");
+    }
+
+    const std::uintptr_t mioLifeOffset = getVariableOffset("Mio", "life");
+    const std::uintptr_t lifeShieldOffset =
+        getVariableOffset("Mio::Life", "shield_points");
+    const std::uintptr_t lifeExtraShieldOffset =
+        getVariableOffset("Mio::Life", "additional_shields");
+    if (mioLifeOffset == kMioLifeRva &&
+        lifeShieldOffset == kLifeShieldPointsRva &&
+        lifeExtraShieldOffset == kLifeAdditionalShieldsRva) {
+        g_shieldPointsOffset =
+            static_cast<std::size_t>(mioLifeOffset + lifeShieldOffset);
+        g_additionalShieldsOffset =
+            static_cast<std::size_t>(mioLifeOffset + lifeExtraShieldOffset);
+    } else {
+        Runtime::Log("Stable-point return keeps the vanilla single-layer cost on "
+                     "this build.");
+    }
+
     if (revealExploredFogTarget == nullptr ||
         mapUpdateGameplayTarget == nullptr) {
         Runtime::Log("Map fog refresh is unavailable on this build; "

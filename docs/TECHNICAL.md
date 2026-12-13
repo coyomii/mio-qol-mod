@@ -216,6 +216,22 @@ bool Game::reveal_explored_fog_of_war() {
 - 任一入口校验失败时只停用本功能并写日志，不创建该 Hook。
 - 开关 `live_map_reveal`，默认开启，`Ctrl+2` 切换；面板显示 `Ctrl+2 打开地图时刷新迷雾：开/关`。
 
+## 快速菜单与"重置扣全血"
+
+`Game` 里有一排每帧被状态机消费的请求位（1 字节 bool），调谐处互动就是置位它们：
+
+| 字段 | 偏移 | 本 Mod 映射 |
+|---|---|---|
+| `open_trinkets_now` | `Game+0x27238` | `Ctrl+4` |
+| `open_travel_now` | `Game+0x2723B` | `Ctrl+3` |
+
+按键时 `RequestGameMenu()` 仅把对应字节写 `true`，不 Hook、不改流程。偏移在 `Install()` 里用 `GetVariableOffset` 校验，不匹配就停用并写日志。
+
+长按 `9` 的稳定点恢复原本只消耗 1 层护盾。本 Mod 在调用 `mio_take_platform_damage(Mio*, Node2*)` 之前，把 `Mio::Life::shield_points`（`Mio+0x784`）与 `additional_shields`（`Mio+0x790`）清零，使同一条恢复路径带着 0 层护盾重生。
+偏移同样通过 `GetVariableOffset("Mio","life")` / `("Mio::Life","shield_points")` / `("Mio::Life","additional_shields")` 校验（期望 `0x520` / `0x264` / `0x270`），不匹配则保留原版"只扣 1 层"的行为。
+
+面板为两列布局：左列 `1`–`9`，右列 `Ctrl+0`–`Ctrl+4`；窗口逻辑宽度 `< 640` 时自动回退单列。
+
 ## 护符槽位消耗为原值的 1/5
 
 游戏通过统一的 `trinket_slot_cost(String const&)` 取得护符槽位值。替代函数先调用原函数，再对返回的整数执行 `originalCost / 5`。
