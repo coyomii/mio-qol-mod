@@ -140,6 +140,9 @@ using UnequipTrinketFn = void(__fastcall*)(void* mio, const GameString& id);
 using MioHasTrinketSlowFn = bool(__fastcall*)(void* mio,
                                               const GameString& trinket);
 using MapUpdateGameplayFn = void(__fastcall*)();
+using UpdateAnalyzerFn = void(__fastcall*)(void* game);
+using HudRenderFn = void(__fastcall*)(void* hud, void* viewport,
+                                      void* node);
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
 using LocaTranslateFn = GameString*(__fastcall*)(
@@ -202,6 +205,45 @@ MioHasTrinketFn g_originalMioHasTrinket = nullptr;
 MioHasTrinketEquipedFn g_originalMioHasTrinketEquiped = nullptr;
 std::atomic_uint32_t g_hudQueryHits = 0;
 std::atomic_uint32_t g_analyzerQueryHits = 0;
+UpdateAnalyzerFn g_originalUpdateAnalyzer = nullptr;
+HudRenderFn g_originalHudRender = nullptr;
+
+// --- Frame-time instrumentation (v1.3.17-perf) -------------------------
+// Only ever touched from the game's main thread, so plain integers are enough.
+std::uint64_t g_perfFrequency = 0;
+std::uint64_t g_perfFrameLast = 0;
+std::uint64_t g_perfFrameSum = 0;
+std::uint64_t g_perfFrameWorst = 0;
+std::uint32_t g_perfFrameCount = 0;
+std::uint64_t g_perfAnalyzerSum = 0;
+std::uint64_t g_perfAnalyzerWorst = 0;
+std::uint32_t g_perfAnalyzerCalls = 0;
+std::uint64_t g_perfHudSum = 0;
+std::uint64_t g_perfHudWorst = 0;
+std::uint32_t g_perfHudCalls = 0;
+std::uint64_t g_perfRevealSum = 0;
+std::uint32_t g_perfRevealCalls = 0;
+std::uint64_t g_perfPanelSum = 0;
+
+std::uint64_t PerfNowTicks() {
+    if (g_perfFrequency == 0) {
+        LARGE_INTEGER frequency{};
+        if (QueryPerformanceFrequency(&frequency) != 0) {
+            g_perfFrequency = static_cast<std::uint64_t>(frequency.QuadPart);
+        }
+    }
+    LARGE_INTEGER counter{};
+    QueryPerformanceCounter(&counter);
+    return static_cast<std::uint64_t>(counter.QuadPart);
+}
+
+double PerfTicksToMs(std::uint64_t ticks) {
+    if (g_perfFrequency == 0) {
+        return 0.0;
+    }
+    return static_cast<double>(ticks) * 1000.0 /
+           static_cast<double>(g_perfFrequency);
+}
 LocaTryTranslateFn g_originalLocaTryTranslate = nullptr;
 LocaTranslateFn g_originalLocaTranslate = nullptr;
 MioTakeDamageFn g_originalMioTakeDamage = nullptr;
@@ -359,6 +401,12 @@ constexpr char kUnequipTrinketMethod[] =
     "public: void __cdecl Mio::unequip_trinket(struct String const &)";
 constexpr char kMioHasTrinketSlowMethod[] =
     "public: bool __cdecl Mio::has_trinket_slow(struct String const &)";
+constexpr std::uintptr_t kUpdateAnalyzerRva = 0xBA0290;
+constexpr char kUpdateAnalyzerMethod[] =
+    "public: void __cdecl Game::update_analyzer(void)";
+constexpr std::uintptr_t kHudRenderRva = 0x1A1C70;
+constexpr char kHudRenderMethod[] =
+    "public: void __cdecl Hud::render(struct Viewport *,struct Node2 *)";
 constexpr char kLocaTryTranslateMethod[] =
     "public: struct String * __cdecl Loca::try_translate(struct String const "
     "&)";
@@ -1450,20 +1498,38 @@ void DrawPanel() {
 }
 
 void __fastcall HookMapUpdateGameplay() {
+    // map_update_gameplay is called once per simulation tick, so the delta
+    // between two calls is the frame time the player actually feels.
+    const std::uint64_t now = PerfNowTicks();
+    if (g_perfFrameLast != 0) {
+        const std::uint64_t delta = now - g_perfFrameLast;
+        g_perfFrameSum += delta;
+        if (delta > g_perfFrameWorst) {
+            g_perfFrameWorst = delta;
+        }
+        ++g_perfFrameCount;
+    }
+    g_perfFrameLast = now;
+
     if (g_revealExploredFog != nullptr && g_game != nullptr &&
         Runtime::liveMapReveal.load(std::memory_order_relaxed) &&
         Runtime::hooksReady.load(std::memory_order_relaxed)) {
+        const std::uint64_t revealStart = PerfNowTicks();
         g_revealExploredFog(g_game);
+        g_perfRevealSum += PerfNowTicks() - revealStart;
+        ++g_perfRevealCalls;
     }
     g_originalMapUpdateGameplay();
 }
 
 void HookImGuiRender() {
+    const std::uint64_t panelStart = PerfNowTicks();
     HandleHotkeys();
     DrawPanel();
     if (g_loadoutEditorOpen) {
         DrawLoadoutOverlay();
     }
+    g_perfPanelSum += PerfNowTicks() - panelStart;
     LogDiagnostics();
     g_originalImGuiRender();
 }
@@ -1678,6 +1744,29 @@ bool __fastcall HookMioHasTrinketSlow(void* mio, const GameString& trinket) {
     return false;
 }
 
+// Timing wrappers. They only measure; the original call is unchanged.
+void __fastcall HookUpdateAnalyzer(void* game) {
+    const std::uint64_t start = PerfNowTicks();
+    g_originalUpdateAnalyzer(game);
+    const std::uint64_t elapsed = PerfNowTicks() - start;
+    g_perfAnalyzerSum += elapsed;
+    ++g_perfAnalyzerCalls;
+    if (elapsed > g_perfAnalyzerWorst) {
+        g_perfAnalyzerWorst = elapsed;
+    }
+}
+
+void __fastcall HookHudRender(void* hud, void* viewport, void* node) {
+    const std::uint64_t start = PerfNowTicks();
+    g_originalHudRender(hud, viewport, node);
+    const std::uint64_t elapsed = PerfNowTicks() - start;
+    g_perfHudSum += elapsed;
+    ++g_perfHudCalls;
+    if (elapsed > g_perfHudWorst) {
+        g_perfHudWorst = elapsed;
+    }
+}
+
 // Reads Hud::opacity through the same chain Game::update_camera uses:
 // game -> game.hud (TNode<Hud>) -> payload at +0x78 -> float at +0x10.
 float CurrentHudOpacity() {
@@ -1704,27 +1793,46 @@ float CurrentHudOpacity() {
     return opacity;
 }
 
-// Sample the HUD state for the first ~10 s so a failed test can be diagnosed
-// from modconfig/mio-qol/diagnostic.log instead of another blind rebuild.
+// Frame-time profile: one line every 300 render frames (about 5 s at 60 fps).
+// Every value is "milliseconds per frame" for that subsystem in the window, so a
+// lag report can be attributed to a subsystem instead of guessed at.
 void LogDiagnostics() {
-    static std::uint32_t frame = 0;
-    static std::uint32_t samples = 0;
-    if (samples >= 60 || (++frame % 300) != 0) {
+    static std::uint64_t frame = 0;
+    if ((++frame % 300) != 0) {
         return;
     }
-    ++samples;
-    char line[256]{};
-    std::snprintf(line, sizeof(line),
-                  "diag sample=%u hooksReady=%d slow=%d forceHud=%d forceAna=%d "
-                  "hudHits=%u anaHits=%u",
-                  samples,
-                  Runtime::hooksReady.load(std::memory_order_relaxed) ? 1 : 0,
-                  g_originalMioHasTrinketSlow != nullptr ? 1 : 0,
-                  ForceSelfAwarenessHud() ? 1 : 0,
-                  ForceAnalyzerHud() ? 1 : 0,
-                  g_hudQueryHits.load(std::memory_order_relaxed),
-                  g_analyzerQueryHits.load(std::memory_order_relaxed));
+    const double frames = static_cast<double>(g_perfFrameCount);
+    const double perFrame = frames > 0.0 ? 1.0 / frames : 0.0;
+    char line[420]{};
+    std::snprintf(
+        line, sizeof(line),
+        "prof n=%u frameMs=%.2f worstFrameMs=%.2f analyzerMs=%.2f "
+        "worstAnalyzerMs=%.2f analyzerCalls=%u hudMs=%.2f worstHudMs=%.2f "
+        "hudCalls=%u revealMs=%.2f revealCalls=%u panelMs=%.2f hud=%d ana=%d "
+        "anaHits=%u",
+        g_perfFrameCount, PerfTicksToMs(g_perfFrameSum) * perFrame,
+        PerfTicksToMs(g_perfFrameWorst),
+        PerfTicksToMs(g_perfAnalyzerSum) * perFrame,
+        PerfTicksToMs(g_perfAnalyzerWorst), g_perfAnalyzerCalls,
+        PerfTicksToMs(g_perfHudSum) * perFrame, PerfTicksToMs(g_perfHudWorst),
+        g_perfHudCalls, PerfTicksToMs(g_perfRevealSum) * perFrame,
+        g_perfRevealCalls, PerfTicksToMs(g_perfPanelSum) * perFrame,
+        ForceSelfAwarenessHud() ? 1 : 0, ForceAnalyzerHud() ? 1 : 0,
+        g_analyzerQueryHits.load(std::memory_order_relaxed));
     Runtime::AppendDiagnostic(line);
+
+    g_perfFrameSum = 0;
+    g_perfFrameWorst = 0;
+    g_perfFrameCount = 0;
+    g_perfAnalyzerSum = 0;
+    g_perfAnalyzerWorst = 0;
+    g_perfAnalyzerCalls = 0;
+    g_perfHudSum = 0;
+    g_perfHudWorst = 0;
+    g_perfHudCalls = 0;
+    g_perfRevealSum = 0;
+    g_perfRevealCalls = 0;
+    g_perfPanelSum = 0;
 }
 
 GameString* FindCharmDescriptionReplacement(const GameString& key) {
@@ -2330,6 +2438,17 @@ bool Install() {
         std::array<std::uint8_t, 16>{0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83,
                                      0xEC, 0x48, 0x48, 0x8B, 0x05, 0x48, 0x10,
                                      0x6D, 0x00});
+    const auto updateAnalyzerTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kUpdateAnalyzerMethod,
+        kUpdateAnalyzerRva,
+        std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41,
+                                     0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81,
+                                     0xEC, 0xE8});
+    const auto hudRenderTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kHudRenderMethod, kHudRenderRva,
+        std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41,
+                                     0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81,
+                                     0xEC, 0x48});
     if (equipTrinketTarget != nullptr && unequipTrinketTarget != nullptr) {
         g_equipTrinket = reinterpret_cast<EquipTrinketFn>(equipTrinketTarget);
         g_unequipTrinket =
@@ -2599,6 +2718,20 @@ bool Install() {
         g_revealExploredFog = nullptr;
         Runtime::Log("Map fog refresh hook could not be created; "
                      "the remaining hooks stay enabled.");
+    }
+    if (updateAnalyzerTarget != nullptr &&
+        !CreateHook(updateAnalyzerTarget,
+                    reinterpret_cast<void*>(HookUpdateAnalyzer),
+                    reinterpret_cast<void**>(&g_originalUpdateAnalyzer),
+                    created)) {
+        Runtime::Log("Analyzer timing hook could not be created; the remaining "
+                     "hooks stay enabled.");
+    }
+    if (hudRenderTarget != nullptr &&
+        !CreateHook(hudRenderTarget, reinterpret_cast<void*>(HookHudRender),
+                    reinterpret_cast<void**>(&g_originalHudRender), created)) {
+        Runtime::Log("HUD timing hook could not be created; the remaining "
+                     "hooks stay enabled.");
     }
 
     status = EnableHooks(created);
