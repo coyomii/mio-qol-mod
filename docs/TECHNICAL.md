@@ -193,6 +193,29 @@ xmm5 += [rax + 0x10]                            ; 向目标平滑
 
 **注意**：Modding API 的 `methods.json` 中 `address` 字段比真实 RVA 小 `0x1000`（例如 `trinket_slot_cost` 记录为 `0x62C840`，实际是 `0x62D840`）。本项目常量一律使用真实 RVA，不能直接照抄 JSON。
 
+## 打开地图时刷新迷雾
+
+原版把"已探索但未提交"的迷雾攒在缓冲区里，只在存档点/调谐等少数时机调用
+`Game::reveal_explored_fog_of_war(void)`（真实 RVA `0x5E3380`，32 字节）提交：
+
+```text
+bool Game::reveal_explored_fog_of_war() {
+    reveal_buffered_fog();                       // 0xA275D0，合并缓冲区
+    return [this + 0x24E98] >= 0x12D;            // 已探索格数达到阈值？
+}
+```
+
+`reveal_buffered_fog` 入口先检查自己的 "有未提交迷雾" 标志，没有就立即返回，因此重复调用几乎零开销。
+
+本 Mod 用 MinHook 挂住地图界面的每帧入口 `map_update_gameplay(void)`（真实 RVA `0xA2C1A0`，6959 字节），
+在调用原函数**之前**执行一次 `reveal_explored_fog_of_war`，于是"打开地图"这个动作本身就会先把迷雾提交掉，再绘制地图。
+
+- 只在 `map_update_gameplay` 被调用时执行，普通游戏帧不触发。
+- 两个入口都做 16 字节签名校验：`5E3380` 用 `56 48 83 EC 20 48 89 CE E8 43 42 44 00 81 BE`，
+  `A2C1A0` 用 `41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC 28`。
+- 任一入口校验失败时只停用本功能并写日志，不创建该 Hook。
+- 开关 `live_map_reveal`，默认开启，`Ctrl+2` 切换；面板显示 `Ctrl+2 打开地图时刷新迷雾：开/关`。
+
 ## 护符槽位消耗为原值的 1/5
 
 游戏通过统一的 `trinket_slot_cost(String const&)` 取得护符槽位值。替代函数先调用原函数，再对返回的整数执行 `originalCost / 5`。
@@ -388,6 +411,7 @@ Runtime 中的状态全部是进程内原子变量。LoadSettings 在 Hook 安�
 | outgoingDamageMultiplierIndex | outgoing_damage_multiplier_index | 1 | 5 | 0..5 对应 0.5、1、1.5、2、3、5 倍 |
 | ignoreWind | ignore_wind | 0 | 6 | 风力字节门控和 Fan 状态清理 |
 | ignoreIce | ignore_ice | 0 | 7 | 两个冰面掩码和 Ice 状态清理 |
+| liveMapReveal | live_map_reveal | 1 | Ctrl+2 | 打开地图时提交一次已探索迷雾 |
 | forceSelfAwarenessHud | force_self_awareness_hud | 1 | Ctrl+1 | `has_trinket("HUD")` 与 `has_trinket_equiped("TRINKET:HUD")` 恒为真 |
 | moneyMultiplierIndex | money_multiplier_index | 0 | 8 | 0..6 对应 1、2、3、5、10、20、50 倍 |
 | overlayVisible | overlay_visible | 1 | 0 | 右上角面板显示状态 |
@@ -461,6 +485,8 @@ DamageInfo 标志中，Harmless 是 0x02，Finisher 是 0x10。伤害归零会�
 | trinket_slot_cost | 0x62D840 |
 | Mio::has_trinket | 0x9CFAF0 |
 | Mio::has_trinket_equiped | 0x9E1130 |
+| Game::reveal_explored_fog_of_war | 0x5E3380 |
+| map_update_gameplay | 0xA2C1A0 |
 | Loca::try_translate | 0x5B7470 |
 | Loca::translate | 0x5B7510 |
 | mio_take_damage | 0x9FA580 |
@@ -476,7 +502,7 @@ DamageInfo 标志中，Harmless 是 0x02，Finisher 是 0x10。伤害归零会�
 | ImFontAtlas::Build | 0x498DD0 |
 | ImGui::Render | 0x442C60 |
 
-辅助调用目标包括两参数平台恢复、Fighter 查询、真实攻击者追踪、节点祖先判断、ImGui 绘图与字体函数。它们也全部接受 RVA 和 16 字节签名验证，只是不交给 MinHook。
+辅助调用目标包括两参数平台恢复、Fighter 查询、真实攻击者追踪、节点祖先判断、迷雾提交、ImGui 绘图与字体函数。它们也全部接受 RVA 和 16 字节签名验证，只是不交给 MinHook。
 
 风力补丁字节位于 0x9EC164，原值 0x00，启用值 0x01。冰面补丁字节位于 0x9ECE70 和 0x9ECE8B，原值均为 0x04，启用值均为 0x00。开关关闭时恢复原值。SetExecutableByte 同时接受原值和当前目标值，若发现第三方组件写入了其他值，会拒绝覆盖。
 

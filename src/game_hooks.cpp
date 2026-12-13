@@ -132,6 +132,8 @@ using TrinketSlotCostFn = int(__fastcall*)(const GameString& trinket);
 using MioHasTrinketFn = bool(__fastcall*)(void* mio, const GameString& trinket);
 using MioHasTrinketEquipedFn = bool(__fastcall*)(void* mio,
                                                  const GameString& trinket);
+using RevealExploredFogFn = bool(__fastcall*)(void* game);
+using MapUpdateGameplayFn = void(__fastcall*)();
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
 using LocaTranslateFn = GameString*(__fastcall*)(
@@ -239,6 +241,9 @@ bool g_windForcePatchApplied = false;
 std::array<bool, 2> g_iceSurfacePatchesApplied{};
 std::uint8_t* g_mio = nullptr;
 void* g_combatSystem = nullptr;
+void* g_game = nullptr;
+RevealExploredFogFn g_revealExploredFog = nullptr;
+MapUpdateGameplayFn g_originalMapUpdateGameplay = nullptr;
 CombatHitArray* g_combatHits = nullptr;
 std::uintptr_t g_mioNodeOffset = 0;
 
@@ -270,12 +275,23 @@ constexpr std::size_t kGameHudOffset = 0x25118;
 constexpr std::size_t kHudNodePayloadOffset = 0x78;
 constexpr std::size_t kHudOpacityOffset = 0x10;
 
+// The game merges "explored but not committed" fog into the map only from a few
+// call sites (checkpoints / tuners). map_update_gameplay is the per-frame entry
+// of the map screen, so committing there refreshes the map whenever it is open
+// without touching normal gameplay frames at all.
+constexpr std::uintptr_t kRevealExploredFogRva = 0x5E3380;
+constexpr std::uintptr_t kMapUpdateGameplayRva = 0xA2C1A0;
+
 constexpr char kTrinketCostMethod[] =
     "int __cdecl trinket_slot_cost(struct String const &)";
 constexpr char kMioHasTrinketMethod[] =
     "public: bool __cdecl Mio::has_trinket(struct String const &)";
 constexpr char kMioHasTrinketEquipedMethod[] =
     "public: bool __cdecl Mio::has_trinket_equiped(struct String const &)";
+constexpr char kRevealExploredFogMethod[] =
+    "public: bool __cdecl Game::reveal_explored_fog_of_war(void)";
+constexpr char kMapUpdateGameplayMethod[] =
+    "void __cdecl map_update_gameplay(void)";
 constexpr char kLocaTryTranslateMethod[] =
     "public: struct String * __cdecl Loca::try_translate(struct String const "
     "&)";
@@ -565,7 +581,11 @@ void HandleHotkeys() {
         }
     }
     if (g_zeroDamageKey.Pressed()) {
-        ToggleSetting(Runtime::zeroDamage, "Zero damage");
+        if (controlDown) {
+            ToggleSetting(Runtime::liveMapReveal, "Live map reveal");
+        } else {
+            ToggleSetting(Runtime::zeroDamage, "Zero damage");
+        }
     }
     if (g_infiniteJumpKey.Pressed()) {
         ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
@@ -745,7 +765,7 @@ void DrawPanel() {
 
     constexpr float margin = 16.0F;
     constexpr float desiredPanelWidth = 560.0F;
-    constexpr float panelHeight = 344.0F;
+    constexpr float panelHeight = 372.0F;
     const float panelWidth =
         (std::min)(desiredPanelWidth, workSize.x - (margin * 2.0F));
     if (panelWidth < 360.0F ||
@@ -876,11 +896,37 @@ void DrawPanel() {
     addLine(276.0F,
             forceSelfAwarenessHud ? enabledColor : disabledColor, line);
 
+    const bool liveMapReveal =
+        Runtime::liveMapReveal.load(std::memory_order_relaxed);
+    const bool liveMapAvailable = g_revealExploredFog != nullptr;
+    std::snprintf(line, sizeof(line),
+                  useChinese ? "Ctrl+2 打开地图时刷新迷雾：%s"
+                             : "Ctrl+2  Refresh fog on map open: %s",
+                  !liveMapAvailable ? "N/A"
+                                    : (liveMapReveal ? enabledLabel
+                                                     : disabledLabel));
+    addLine(302.0F,
+            liveMapAvailable && liveMapReveal ? enabledColor
+                                              : disabledColor,
+            line);
+
     if (noHit && zeroDamage) {
-        addLine(306.0F, warningColor,
+        addLine(328.0F, warningColor,
                 useChinese ? "提示：忽略受伤判定优先于战斗伤害为 0。"
                            : "Note: ignore hit detection takes priority over zero damage.");
     }
+}
+
+// Runs at the top of every map-screen update: commit whatever fog has piled up
+// since the last commit, so the map reflects the walked area immediately.
+// The call is cheap when nothing is buffered (the game early-outs).
+void __fastcall HookMapUpdateGameplay() {
+    if (g_revealExploredFog != nullptr && g_game != nullptr &&
+        Runtime::liveMapReveal.load(std::memory_order_relaxed) &&
+        Runtime::hooksReady.load(std::memory_order_relaxed)) {
+        g_revealExploredFog(g_game);
+    }
+    g_originalMapUpdateGameplay();
 }
 
 void HookImGuiRender() {
@@ -1590,6 +1636,27 @@ bool Install() {
                      "the remaining hooks stay enabled.");
     }
 
+    const auto revealExploredFogTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kRevealExploredFogMethod,
+        kRevealExploredFogRva,
+        std::array<std::uint8_t, 16>{0x56, 0x48, 0x83, 0xEC, 0x20, 0x48,
+                                     0x89, 0xCE, 0xE8, 0x43, 0x42, 0x44,
+                                     0x00, 0x81, 0xBE, 0x98});
+    const auto mapUpdateGameplayTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kMapUpdateGameplayMethod,
+        kMapUpdateGameplayRva,
+        std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+                                     0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+                                     0x48, 0x81, 0xEC, 0x28});
+    if (revealExploredFogTarget == nullptr ||
+        mapUpdateGameplayTarget == nullptr) {
+        Runtime::Log("Map fog refresh is unavailable on this build; "
+                     "the remaining hooks stay enabled.");
+    } else {
+        g_revealExploredFog =
+            reinterpret_cast<RevealExploredFogFn>(revealExploredFogTarget);
+    }
+
     if (trinketTarget == nullptr || locaTryTranslateTarget == nullptr ||
         locaTranslateTarget == nullptr || damageTarget == nullptr ||
         platformDamageTarget == nullptr || updateJumpTarget == nullptr ||
@@ -1729,6 +1796,7 @@ bool Install() {
     auto* gameBytes = reinterpret_cast<std::uint8_t*>(game) + gameRva;
     g_mio = gameBytes + gameMioOffset;
     g_combatSystem = gameBytes + gameCombatOffset;
+    g_game = gameBytes;
     g_combatHits = reinterpret_cast<CombatHitArray*>(
         gameBytes + gameCombatOffset + combatHitsOffset);
     g_mioNodeOffset = mioNodeOffset;
@@ -1817,6 +1885,15 @@ bool Install() {
                     created)) {
         Runtime::Log("Self-Awareness HUD (equipped) hook could not be "
                      "created; the remaining hooks stay enabled.");
+    }
+    if (g_revealExploredFog != nullptr && mapUpdateGameplayTarget != nullptr &&
+        !CreateHook(mapUpdateGameplayTarget,
+                    reinterpret_cast<void*>(HookMapUpdateGameplay),
+                    reinterpret_cast<void**>(&g_originalMapUpdateGameplay),
+                    created)) {
+        g_revealExploredFog = nullptr;
+        Runtime::Log("Map fog refresh hook could not be created; "
+                     "the remaining hooks stay enabled.");
     }
 
     status = EnableHooks(created);
