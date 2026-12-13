@@ -137,6 +137,8 @@ using OpenMenuFn = void(__fastcall*)(void* game, std::uint32_t kind);
 using GetFontSizeFn = float(__fastcall*)();
 using EquipTrinketFn = void(__fastcall*)(void* mio, const GameString& id);
 using UnequipTrinketFn = void(__fastcall*)(void* mio, const GameString& id);
+using MioHasTrinketSlowFn = bool(__fastcall*)(void* mio,
+                                              const GameString& trinket);
 using MapUpdateGameplayFn = void(__fastcall*)();
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
@@ -199,6 +201,7 @@ TrinketSlotCostFn g_originalTrinketSlotCost = nullptr;
 MioHasTrinketFn g_originalMioHasTrinket = nullptr;
 MioHasTrinketEquipedFn g_originalMioHasTrinketEquiped = nullptr;
 std::atomic_uint32_t g_hudQueryHits = 0;
+std::atomic_uint32_t g_analyzerQueryHits = 0;
 LocaTryTranslateFn g_originalLocaTryTranslate = nullptr;
 LocaTranslateFn g_originalLocaTranslate = nullptr;
 MioTakeDamageFn g_originalMioTakeDamage = nullptr;
@@ -252,6 +255,7 @@ OpenMenuFn g_originalOpenMenu = nullptr;
 GetFontSizeFn g_getFontSize = nullptr;
 EquipTrinketFn g_equipTrinket = nullptr;
 UnequipTrinketFn g_unequipTrinket = nullptr;
+MioHasTrinketSlowFn g_originalMioHasTrinketSlow = nullptr;
 bool g_loadoutEditorOpen = false;
 int g_loadoutIndex = 0;
 std::size_t g_additionalShieldsOffset = 0;
@@ -303,9 +307,15 @@ constexpr std::uintptr_t kGetFontSizeRva = 0x4499B0;
 constexpr float kPanelGlyphFallback = 17.0F;
 constexpr std::uintptr_t kEquipTrinketRva = 0x9E1560;
 constexpr std::uintptr_t kUnequipTrinketRva = 0x9E1A10;
+constexpr std::uintptr_t kMioHasTrinketSlowRva = 0x9E13F0;
 constexpr std::uintptr_t kMioMovementRvaUnused = 0;  // placeholder
 constexpr std::size_t kGameCurrentMenuOffset = 0x24E40;
 constexpr std::size_t kGameNextMenuOffset = 0x24E44;
+// Mio::Checkpoint (Mio+0x14C0): state._value at +0x08, wants_to_leave._value at
+// +0x20. Measured live: state == 2 while standing at a Network Gate, 3 once the
+// player walks away - the trinket matrix only lets you edit in state 2.
+constexpr std::size_t kMioCheckpointStateGameOffset = 0x1528;
+constexpr std::size_t kMioCheckpointLeaveGameOffset = 0x1540;
 
 // Mio::Life::shield_points / additional_shields are plain signed chars.
 constexpr std::uintptr_t kMioLifeRva = 0x520;
@@ -330,6 +340,8 @@ constexpr char kEquipTrinketMethod[] =
     "public: void __cdecl Mio::equip_trinket(struct String const &)";
 constexpr char kUnequipTrinketMethod[] =
     "public: void __cdecl Mio::unequip_trinket(struct String const &)";
+constexpr char kMioHasTrinketSlowMethod[] =
+    "public: bool __cdecl Mio::has_trinket_slow(struct String const &)";
 constexpr char kLocaTryTranslateMethod[] =
     "public: struct String * __cdecl Loca::try_translate(struct String const "
     "&)";
@@ -453,6 +465,7 @@ bool UpdateEnvironmentCodePatches();
 void LogDiagnostics();
 void ToggleTrinket(std::size_t index);
 void DrawLoadoutOverlay();
+void UpdateTrinketEditBypass();
 
 constexpr float kChinesePanelFontSize = 24.0F;
 
@@ -708,8 +721,12 @@ void HandleHotkeys() {
         }
     }
     if (g_ignoreWindKey.Pressed()) {
-        ToggleSetting(Runtime::ignoreWind, "Ignore wind");
-        UpdateEnvironmentCodePatches();
+        if (controlDown) {
+            ToggleSetting(Runtime::forceTrinketEdit, "Trinket edit anywhere");
+        } else {
+            ToggleSetting(Runtime::ignoreWind, "Ignore wind");
+            UpdateEnvironmentCodePatches();
+        }
     }
     if (g_ignoreIceKey.Pressed()) {
         ToggleSetting(Runtime::ignoreIce, "Ignore ice");
@@ -1146,7 +1163,7 @@ void DrawPanel() {
     const bool liveMapAvailable = g_revealExploredFog != nullptr;
 
     std::array<std::string, 10> leftRows;
-    std::array<std::string, 6> rightRows;
+    std::array<std::string, 7> rightRows;
     char buffer[192]{};
 
     std::snprintf(buffer, sizeof(buffer),
@@ -1236,11 +1253,19 @@ void DrawPanel() {
 
     const bool forceAnalyzerHud =
         Runtime::forceAnalyzerHud.load(std::memory_order_relaxed);
+    const bool forceTrinketEdit =
+        Runtime::forceTrinketEdit.load(std::memory_order_relaxed);
     std::snprintf(buffer, sizeof(buffer),
                   useChinese ? "Ctrl+5  敌人血量常驻：%s"
                              : "Ctrl+5  Enemy health bars: %s",
                   forceAnalyzerHud ? enabledLabel : disabledLabel);
     rightRows[5] = buffer;
+
+    std::snprintf(buffer, sizeof(buffer),
+                  useChinese ? "Ctrl+6  任意位置编辑护符：%s"
+                             : "Ctrl+6  Edit trinkets anywhere: %s",
+                  forceTrinketEdit ? enabledLabel : disabledLabel);
+    rightRows[6] = buffer;
 
     ImFont* const panelFont =
         useChinese ? ResolveChinesePanelFont() : nullptr;
@@ -1323,13 +1348,14 @@ void DrawPanel() {
                   leftColors[index], leftRows[index].c_str());
     }
 
-    const std::array<std::uint32_t, 6> rightColors{
+    const std::array<std::uint32_t, 7> rightColors{
         reducedCharmCost ? enabledColor : disabledColor,
         forceSelfAwarenessHud ? enabledColor : disabledColor,
         liveMapAvailable && liveMapReveal ? enabledColor : disabledColor,
         disabledColor,
         g_equipTrinket != nullptr ? titleColor : disabledColor,
         forceAnalyzerHud ? enabledColor : disabledColor,
+        forceTrinketEdit ? enabledColor : disabledColor,
     };
     for (std::size_t index = 0; index < rightRows.size(); ++index) {
         addLineAt(rightX, rightY + rowStep * static_cast<float>(index),
@@ -1355,6 +1381,7 @@ void __fastcall HookMapUpdateGameplay() {
 
 void HookImGuiRender() {
     HandleHotkeys();
+    UpdateTrinketEditBypass();
     DrawPanel();
     if (g_loadoutEditorOpen) {
         DrawLoadoutOverlay();
@@ -1487,7 +1514,7 @@ bool __fastcall HookMioHasTrinket(void* mio, const GameString& trinket) {
     }
     if (ForceAnalyzerHud() &&
         MatchesTrinketId(trinket, kAnalyzerTrinketId, 8)) {
-        g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
+        g_analyzerQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
     return false;
@@ -1504,10 +1531,59 @@ bool __fastcall HookMioHasTrinketEquiped(void* mio, const GameString& trinket) {
     }
     if (ForceAnalyzerHud() &&
         MatchesTrinketId(trinket, kAnalyzerEquippedTrinketId, 16)) {
-        g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
+        g_analyzerQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
     return false;
+}
+
+bool __fastcall HookMioHasTrinketSlow(void* mio, const GameString& trinket) {
+    if (g_originalMioHasTrinketSlow(mio, trinket)) {
+        return true;
+    }
+    if (ForceSelfAwarenessHud() &&
+        MatchesTrinketId(trinket, kSelfAwarenessTrinketId, 3)) {
+        g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    if (ForceAnalyzerHud() &&
+        MatchesTrinketId(trinket, kAnalyzerTrinketId, 8)) {
+        g_analyzerQueryHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+
+// While any game menu is open, report the checkpoint state as "standing at the
+// gate" so the trinket matrix stays editable away from a gate. The original value
+// is restored as soon as the menu closes, so nothing leaks into normal play.
+void UpdateTrinketEditBypass() {
+    static bool overrideActive = false;
+    if (g_game == nullptr ||
+        !Runtime::forceTrinketEdit.load(std::memory_order_relaxed)) {
+        return;
+    }
+    auto* const bytes = static_cast<std::uint8_t*>(g_game);
+    const std::uint32_t currentMenu =
+        *reinterpret_cast<const std::uint32_t*>(bytes + kGameCurrentMenuOffset);
+    auto* const state = reinterpret_cast<std::uint32_t*>(
+        bytes + kMioCheckpointStateGameOffset);
+    auto* const wantsToLeave =
+        bytes + kMioCheckpointLeaveGameOffset;
+
+    if (currentMenu != 0) {
+        if (!overrideActive && *state == 3) {
+            *state = 2;
+            *wantsToLeave = 0;
+            overrideActive = true;
+        }
+    } else if (overrideActive) {
+        if (*state == 2) {
+            *state = 3;
+            *wantsToLeave = 1;
+        }
+        overrideActive = false;
+    }
 }
 
 // Reads Hud::opacity through the same chain Game::update_camera uses:
@@ -1541,21 +1617,21 @@ float CurrentHudOpacity() {
 void LogDiagnostics() {
     static std::uint32_t frame = 0;
     static std::uint32_t samples = 0;
-    if (samples >= 20 || (++frame % 30) != 0) {
+    if (samples >= 60 || (++frame % 300) != 0) {
         return;
     }
     ++samples;
     char line[256]{};
     std::snprintf(line, sizeof(line),
-                  "diag sample=%u hooksReady=%d hasTrinket=%d hasTrinketEquiped=%d "
-                  "forceHud=%d forcedHits=%u hudOpacity=%.3f",
+                  "diag sample=%u hooksReady=%d slow=%d forceHud=%d forceAna=%d "
+                  "hudHits=%u anaHits=%u",
                   samples,
                   Runtime::hooksReady.load(std::memory_order_relaxed) ? 1 : 0,
-                  g_originalMioHasTrinket != nullptr ? 1 : 0,
-                  g_originalMioHasTrinketEquiped != nullptr ? 1 : 0,
+                  g_originalMioHasTrinketSlow != nullptr ? 1 : 0,
                   ForceSelfAwarenessHud() ? 1 : 0,
+                  ForceAnalyzerHud() ? 1 : 0,
                   g_hudQueryHits.load(std::memory_order_relaxed),
-                  static_cast<double>(CurrentHudOpacity()));
+                  g_analyzerQueryHits.load(std::memory_order_relaxed));
     Runtime::AppendDiagnostic(line);
 }
 
@@ -2144,6 +2220,12 @@ bool Install() {
         std::array<std::uint8_t, 16>{0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0x48,
                                      0x89, 0xD6, 0x48, 0x89, 0xCF, 0x48, 0x8B,
                                      0x05, 0x25});
+    const auto hasTrinketSlowTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kMioHasTrinketSlowMethod,
+        kMioHasTrinketSlowRva,
+        std::array<std::uint8_t, 16>{0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83,
+                                     0xEC, 0x48, 0x48, 0x8B, 0x05, 0x48, 0x10,
+                                     0x6D, 0x00});
     if (equipTrinketTarget != nullptr && unequipTrinketTarget != nullptr) {
         g_equipTrinket = reinterpret_cast<EquipTrinketFn>(equipTrinketTarget);
         g_unequipTrinket =
@@ -2382,6 +2464,14 @@ bool Install() {
                     created)) {
         Runtime::Log("Self-Awareness HUD (active set) hook could not be "
                      "created; the remaining hooks stay enabled.");
+    }
+    if (hasTrinketSlowTarget != nullptr &&
+        !CreateHook(hasTrinketSlowTarget,
+                    reinterpret_cast<void*>(HookMioHasTrinketSlow),
+                    reinterpret_cast<void**>(&g_originalMioHasTrinketSlow),
+                    created)) {
+        Runtime::Log("Trinket slow-query hook could not be created; the "
+                     "remaining hooks stay enabled.");
     }
     if (hasTrinketEquipedTarget != nullptr &&
         !CreateHook(hasTrinketEquipedTarget,

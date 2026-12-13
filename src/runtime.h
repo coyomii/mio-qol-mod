@@ -27,6 +27,7 @@ extern std::atomic_bool ignoreWind;
 extern std::atomic_bool ignoreIce;
 extern std::atomic_bool forceSelfAwarenessHud;
 extern std::atomic_bool forceAnalyzerHud;
+extern std::atomic_bool forceTrinketEdit;
 extern std::atomic_bool liveMapReveal;
 extern std::atomic_uint32_t moneyMultiplierIndex;
 extern std::atomic_bool overlayVisible;
