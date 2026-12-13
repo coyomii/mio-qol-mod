@@ -682,9 +682,11 @@ void HandleHotkeys() {
     }
     if (g_zeroEnergyKey.Pressed()) {
         if (controlDown) {
-            g_loadoutEditorOpen = !g_loadoutEditorOpen;
-            Runtime::Log(g_loadoutEditorOpen ? "Loadout editor opened."
-                                             : "Loadout editor closed.");
+            if (g_game != nullptr && g_originalOpenMenu != nullptr) {
+                g_pendingMenuKind = 1;
+                Runtime::AppendDiagnostic("trinket menu queued");
+                Runtime::Log("Trinket menu queued.");
+            }
         } else {
             ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
         }
@@ -715,8 +717,14 @@ void HandleHotkeys() {
         UpdateEnvironmentCodePatches();
     }
     if (g_ignoreIceKey.Pressed()) {
-        ToggleSetting(Runtime::ignoreIce, "Ignore ice");
-        UpdateEnvironmentCodePatches();
+        if (controlDown) {
+            g_loadoutEditorOpen = !g_loadoutEditorOpen;
+            Runtime::Log(g_loadoutEditorOpen ? "Loadout editor opened."
+                                             : "Loadout editor closed.");
+        } else {
+            ToggleSetting(Runtime::ignoreIce, "Ignore ice");
+            UpdateEnvironmentCodePatches();
+        }
     }
     if (g_moneyMultiplierKey.Pressed()) {
         CycleMoneyMultiplierSetting();
@@ -1150,7 +1158,7 @@ void DrawPanel() {
     const bool menusAvailable = g_game != nullptr;
 
     std::array<std::string, 10> leftRows;
-    std::array<std::string, 5> rightRows;
+    std::array<std::string, 6> rightRows;
     char buffer[192]{};
 
     std::snprintf(buffer, sizeof(buffer),
@@ -1244,6 +1252,10 @@ void DrawPanel() {
                                         : "Ctrl+4  Open trinket menu (N/A)"));
     rightRows[4] = buffer;
 
+    std::snprintf(buffer, sizeof(buffer), "%s",
+                  useChinese ? "Ctrl+7  备用装卸界面" : "Ctrl+7  Loadout editor");
+    rightRows[5] = buffer;
+
     ImFont* const panelFont =
         useChinese ? ResolveChinesePanelFont() : nullptr;
     const float leftWidth = WidestRow(leftRows.data(), leftRows.size());
@@ -1325,12 +1337,13 @@ void DrawPanel() {
                   leftColors[index], leftRows[index].c_str());
     }
 
-    const std::array<std::uint32_t, 5> rightColors{
+    const std::array<std::uint32_t, 6> rightColors{
         reducedCharmCost ? enabledColor : disabledColor,
         forceSelfAwarenessHud ? enabledColor : disabledColor,
         liveMapAvailable && liveMapReveal ? enabledColor : disabledColor,
         menusAvailable ? titleColor : disabledColor,
         menusAvailable ? titleColor : disabledColor,
+        titleColor,
     };
     for (std::size_t index = 0; index < rightRows.size(); ++index) {
         addLineAt(rightX, rightY + rowStep * static_cast<float>(index),
@@ -1750,6 +1763,11 @@ void __fastcall HookMioMovement(void* mio) {
             const std::uint32_t kind = g_pendingMenuKind;
             g_pendingMenuKind = 0;
             g_originalOpenMenu(g_game, kind);
+            // open_menu clears next_menu; fixed_update() copies next_menu back into
+            // current_menu, which would immediately cancel the menu we just asked
+            // for. Keep both fields in sync so the request survives the tick.
+            *reinterpret_cast<std::uint32_t*>(gameBytes + kGameNextMenuOffset) =
+                kind;
             Runtime::AppendDiagnostic("open_menu issued from update");
         }
     }
