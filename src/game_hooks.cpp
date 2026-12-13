@@ -254,7 +254,6 @@ EquipTrinketFn g_equipTrinket = nullptr;
 UnequipTrinketFn g_unequipTrinket = nullptr;
 bool g_loadoutEditorOpen = false;
 int g_loadoutIndex = 0;
-std::uint32_t g_pendingMenuKind = 0;
 std::size_t g_additionalShieldsOffset = 0;
 MapUpdateGameplayFn g_originalMapUpdateGameplay = nullptr;
 CombatHitArray* g_combatHits = nullptr;
@@ -670,23 +669,13 @@ void HandleHotkeys() {
         }
     }
     if (g_infiniteJumpKey.Pressed()) {
-        if (controlDown) {
-            if (g_game != nullptr && g_originalOpenMenu != nullptr) {
-                g_pendingMenuKind = 4;
-                Runtime::AppendDiagnostic("travel menu queued");
-                Runtime::Log("Travel map queued.");
-            }
-        } else {
-            ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
-        }
+        ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
     }
     if (g_zeroEnergyKey.Pressed()) {
         if (controlDown) {
-            if (g_game != nullptr && g_originalOpenMenu != nullptr) {
-                g_pendingMenuKind = 1;
-                Runtime::AppendDiagnostic("trinket menu queued");
-                Runtime::Log("Trinket menu queued.");
-            }
+            g_loadoutEditorOpen = !g_loadoutEditorOpen;
+            Runtime::Log(g_loadoutEditorOpen ? "Loadout editor opened."
+                                             : "Loadout editor closed.");
         } else {
             ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
         }
@@ -717,14 +706,8 @@ void HandleHotkeys() {
         UpdateEnvironmentCodePatches();
     }
     if (g_ignoreIceKey.Pressed()) {
-        if (controlDown) {
-            g_loadoutEditorOpen = !g_loadoutEditorOpen;
-            Runtime::Log(g_loadoutEditorOpen ? "Loadout editor opened."
-                                             : "Loadout editor closed.");
-        } else {
-            ToggleSetting(Runtime::ignoreIce, "Ignore ice");
-            UpdateEnvironmentCodePatches();
-        }
+        ToggleSetting(Runtime::ignoreIce, "Ignore ice");
+        UpdateEnvironmentCodePatches();
     }
     if (g_moneyMultiplierKey.Pressed()) {
         CycleMoneyMultiplierSetting();
@@ -1155,10 +1138,9 @@ void DrawPanel() {
     const bool liveMapReveal =
         Runtime::liveMapReveal.load(std::memory_order_relaxed);
     const bool liveMapAvailable = g_revealExploredFog != nullptr;
-    const bool menusAvailable = g_game != nullptr;
 
     std::array<std::string, 10> leftRows;
-    std::array<std::string, 6> rightRows;
+    std::array<std::string, 5> rightRows;
     char buffer[192]{};
 
     std::snprintf(buffer, sizeof(buffer),
@@ -1238,23 +1220,13 @@ void DrawPanel() {
                                                      : disabledLabel));
     rightRows[2] = buffer;
     std::snprintf(buffer, sizeof(buffer), "%s",
-                  useChinese
-                      ? (menusAvailable ? "Ctrl+3  打开传送图"
-                                        : "Ctrl+3  打开传送图（N/A）")
-                      : (menusAvailable ? "Ctrl+3  Open travel map"
-                                        : "Ctrl+3  Open travel map (N/A)"));
+                  useChinese ? "Ctrl+3  传送（暂不可用）"
+                             : "Ctrl+3  Travel (unavailable)");
     rightRows[3] = buffer;
     std::snprintf(buffer, sizeof(buffer), "%s",
-                  useChinese
-                      ? (menusAvailable ? "Ctrl+4  打开护符菜单"
-                                        : "Ctrl+4  打开护符菜单（N/A）")
-                      : (menusAvailable ? "Ctrl+4  Open trinket menu"
-                                        : "Ctrl+4  Open trinket menu (N/A)"));
+                  useChinese ? "Ctrl+4  装卸护符（任意位置）"
+                             : "Ctrl+4  Edit trinkets anywhere");
     rightRows[4] = buffer;
-
-    std::snprintf(buffer, sizeof(buffer), "%s",
-                  useChinese ? "Ctrl+7  备用装卸界面" : "Ctrl+7  Loadout editor");
-    rightRows[5] = buffer;
 
     ImFont* const panelFont =
         useChinese ? ResolveChinesePanelFont() : nullptr;
@@ -1337,13 +1309,12 @@ void DrawPanel() {
                   leftColors[index], leftRows[index].c_str());
     }
 
-    const std::array<std::uint32_t, 6> rightColors{
+    const std::array<std::uint32_t, 5> rightColors{
         reducedCharmCost ? enabledColor : disabledColor,
         forceSelfAwarenessHud ? enabledColor : disabledColor,
         liveMapAvailable && liveMapReveal ? enabledColor : disabledColor,
-        menusAvailable ? titleColor : disabledColor,
-        menusAvailable ? titleColor : disabledColor,
-        titleColor,
+        disabledColor,
+        g_equipTrinket != nullptr ? titleColor : disabledColor,
     };
     for (std::size_t index = 0; index < rightRows.size(); ++index) {
         addLineAt(rightX, rightY + rowStep * static_cast<float>(index),
@@ -1750,27 +1721,6 @@ void __fastcall HookMioMovement(void* mio) {
     ClearIgnoredEnvironmentState(mio);
     g_originalMioMovement(mio);
     ClearIgnoredEnvironmentState(mio);
-
-    // Menu transitions must be requested from the game's own update, not from the
-    // render hook: open_menu() builds the UI and resets audio state only here.
-    if (g_pendingMenuKind != 0 && g_game != nullptr &&
-        g_originalOpenMenu != nullptr) {
-        auto* const gameBytes = static_cast<std::uint8_t*>(g_game);
-        const auto current =
-            *reinterpret_cast<const std::uint32_t*>(gameBytes +
-                                                    kGameCurrentMenuOffset);
-        if (current == 0) {
-            const std::uint32_t kind = g_pendingMenuKind;
-            g_pendingMenuKind = 0;
-            g_originalOpenMenu(g_game, kind);
-            // open_menu clears next_menu; fixed_update() copies next_menu back into
-            // current_menu, which would immediately cancel the menu we just asked
-            // for. Keep both fields in sync so the request survives the tick.
-            *reinterpret_cast<std::uint32_t*>(gameBytes + kGameNextMenuOffset) =
-                kind;
-            Runtime::AppendDiagnostic("open_menu issued from update");
-        }
-    }
 }
 
 void __fastcall HookLootSpawn(const void* loot, Vec3 position,
