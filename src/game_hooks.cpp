@@ -282,6 +282,8 @@ constexpr std::uintptr_t kMioHasTrinketRva = 0x9CFAF0;
 constexpr std::uintptr_t kMioHasTrinketEquipedRva = 0x9E1130;
 constexpr char kSelfAwarenessTrinketId[] = "HUD";
 constexpr char kSelfAwarenessEquippedTrinketId[] = "TRINKET:HUD";
+constexpr char kAnalyzerTrinketId[] = "ANALYZER";
+constexpr char kAnalyzerEquippedTrinketId[] = "TRINKET:ANALYZER";
 constexpr std::uintptr_t kGameRva = 0x10EFBF0;
 constexpr std::size_t kGameHudOffset = 0x25118;
 constexpr std::size_t kHudNodePayloadOffset = 0x78;
@@ -699,7 +701,11 @@ void HandleHotkeys() {
         }
     }
     if (g_damageMultiplierKey.Pressed()) {
-        CycleDamageMultiplierSetting();
+        if (controlDown) {
+            ToggleSetting(Runtime::forceAnalyzerHud, "Enemy health bars");
+        } else {
+            CycleDamageMultiplierSetting();
+        }
     }
     if (g_ignoreWindKey.Pressed()) {
         ToggleSetting(Runtime::ignoreWind, "Ignore wind");
@@ -1140,7 +1146,7 @@ void DrawPanel() {
     const bool liveMapAvailable = g_revealExploredFog != nullptr;
 
     std::array<std::string, 10> leftRows;
-    std::array<std::string, 5> rightRows;
+    std::array<std::string, 6> rightRows;
     char buffer[192]{};
 
     std::snprintf(buffer, sizeof(buffer),
@@ -1228,6 +1234,14 @@ void DrawPanel() {
                              : "Ctrl+4  Edit trinkets anywhere");
     rightRows[4] = buffer;
 
+    const bool forceAnalyzerHud =
+        Runtime::forceAnalyzerHud.load(std::memory_order_relaxed);
+    std::snprintf(buffer, sizeof(buffer),
+                  useChinese ? "Ctrl+5  敌人血量常驻：%s"
+                             : "Ctrl+5  Enemy health bars: %s",
+                  forceAnalyzerHud ? enabledLabel : disabledLabel);
+    rightRows[5] = buffer;
+
     ImFont* const panelFont =
         useChinese ? ResolveChinesePanelFont() : nullptr;
     const float leftWidth = WidestRow(leftRows.data(), leftRows.size());
@@ -1309,12 +1323,13 @@ void DrawPanel() {
                   leftColors[index], leftRows[index].c_str());
     }
 
-    const std::array<std::uint32_t, 5> rightColors{
+    const std::array<std::uint32_t, 6> rightColors{
         reducedCharmCost ? enabledColor : disabledColor,
         forceSelfAwarenessHud ? enabledColor : disabledColor,
         liveMapAvailable && liveMapReveal ? enabledColor : disabledColor,
         disabledColor,
         g_equipTrinket != nullptr ? titleColor : disabledColor,
+        forceAnalyzerHud ? enabledColor : disabledColor,
     };
     for (std::size_t index = 0; index < rightRows.size(); ++index) {
         addLineAt(rightX, rightY + rowStep * static_cast<float>(index),
@@ -1452,6 +1467,10 @@ bool ForceSelfAwarenessHud() {
     return Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed);
 }
 
+bool ForceAnalyzerHud() {
+    return Runtime::forceAnalyzerHud.load(std::memory_order_relaxed);
+}
+
 // Both question paths are answered, so every consumer of "is the HUD trinket
 // present" sees the same answer: the active-set query (bare id) and the
 // equipped query (prefixed id, the one Game::update_camera uses to fade
@@ -1466,6 +1485,11 @@ bool __fastcall HookMioHasTrinket(void* mio, const GameString& trinket) {
         g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
+    if (ForceAnalyzerHud() &&
+        MatchesTrinketId(trinket, kAnalyzerTrinketId, 8)) {
+        g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
     return false;
 }
 
@@ -1475,6 +1499,11 @@ bool __fastcall HookMioHasTrinketEquiped(void* mio, const GameString& trinket) {
     }
     if (ForceSelfAwarenessHud() &&
         MatchesTrinketId(trinket, kSelfAwarenessEquippedTrinketId, 11)) {
+        g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    if (ForceAnalyzerHud() &&
+        MatchesTrinketId(trinket, kAnalyzerEquippedTrinketId, 16)) {
         g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }

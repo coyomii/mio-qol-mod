@@ -19,6 +19,7 @@ std::atomic_uint32_t outgoingDamageMultiplierIndex = 1;
 std::atomic_bool ignoreWind = false;
 std::atomic_bool ignoreIce = false;
 std::atomic_bool forceSelfAwarenessHud = true;
+std::atomic_bool forceAnalyzerHud = true;
 std::atomic_bool liveMapReveal = true;
 std::atomic_uint32_t moneyMultiplierIndex = 0;
 std::atomic_bool overlayVisible = true;
@@ -204,6 +205,8 @@ void LoadSettings() {
                     std::memory_order_relaxed);
     forceSelfAwarenessHud.store(ReadBool(L"force_self_awareness_hud", true),
                                 std::memory_order_relaxed);
+    forceAnalyzerHud.store(ReadBool(L"force_analyzer_hud", true),
+                           std::memory_order_relaxed);
     liveMapReveal.store(ReadBool(L"live_map_reveal", true),
                         std::memory_order_relaxed);
     std::uint32_t moneyIndex = ReadUInt(L"money_multiplier_index", 0);
@@ -236,6 +239,8 @@ void SaveSettings() {
     WriteBool(L"ignore_ice", ignoreIce.load(std::memory_order_relaxed));
     WriteBool(L"force_self_awareness_hud",
               forceSelfAwarenessHud.load(std::memory_order_relaxed));
+    WriteBool(L"force_analyzer_hud",
+              forceAnalyzerHud.load(std::memory_order_relaxed));
     WriteBool(L"live_map_reveal",
               liveMapReveal.load(std::memory_order_relaxed));
     WriteUInt(L"money_multiplier_index",
