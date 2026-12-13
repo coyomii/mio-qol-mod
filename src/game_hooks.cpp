@@ -257,6 +257,10 @@ EquipTrinketFn g_equipTrinket = nullptr;
 UnequipTrinketFn g_unequipTrinket = nullptr;
 MioHasTrinketSlowFn g_originalMioHasTrinketSlow = nullptr;
 bool g_loadoutEditorOpen = false;
+std::uint8_t* g_trinketEditStateCheck = nullptr;
+std::uint8_t* g_trinketEditSwapCheck = nullptr;
+bool g_trinketEditStatePatched = false;
+bool g_trinketEditSwapPatched = false;
 int g_loadoutIndex = 0;
 std::size_t g_additionalShieldsOffset = 0;
 MapUpdateGameplayFn g_originalMapUpdateGameplay = nullptr;
@@ -311,11 +315,24 @@ constexpr std::uintptr_t kMioHasTrinketSlowRva = 0x9E13F0;
 constexpr std::uintptr_t kMioMovementRvaUnused = 0;  // placeholder
 constexpr std::size_t kGameCurrentMenuOffset = 0x24E40;
 constexpr std::size_t kGameNextMenuOffset = 0x24E44;
-// Mio::Checkpoint (Mio+0x14C0): state._value at +0x08, wants_to_leave._value at
-// +0x20. Measured live: state == 2 while standing at a Network Gate, 3 once the
-// player walks away - the trinket matrix only lets you edit in state 2.
-constexpr std::size_t kMioCheckpointStateGameOffset = 0x1528;
-constexpr std::size_t kMioCheckpointLeaveGameOffset = 0x1540;
+
+// Tab_trinkets::ui_update decides whether the matrix is editable with
+//     checkpoint.state == 2  &&  checkpoint.node  &&  !node->disable_trinket_swap
+// i.e. only while standing at a Network Gate. Those are two instructions:
+//   0x17ABE2  cmp dword [game+0x1528],2 ; jne   -> drop the "must be at a gate"
+//   0x17ABFF  sete bl                   -> mov bl,1  (ignore disable_trinket_swap)
+// Patching only the UI's own check leaves every other reader of the checkpoint
+// state untouched, so nothing fights the game's update loop.
+constexpr std::uintptr_t kTrinketEditStateCheckRva = 0x17ABE2;
+constexpr std::array<std::uint8_t, 9> kTrinketEditStateCheckOriginal{
+    0x83, 0x3D, 0x2F, 0x65, 0xF7, 0x00, 0x02, 0x75, 0x19};
+constexpr std::array<std::uint8_t, 9> kTrinketEditStateCheckPatched{
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+constexpr std::uintptr_t kTrinketEditSwapCheckRva = 0x17ABFF;
+constexpr std::array<std::uint8_t, 3> kTrinketEditSwapCheckOriginal{
+    0x0F, 0x94, 0xC3};
+constexpr std::array<std::uint8_t, 3> kTrinketEditSwapCheckPatched{
+    0xB3, 0x01, 0x90};
 
 // Mio::Life::shield_points / additional_shields are plain signed chars.
 constexpr std::uintptr_t kMioLifeRva = 0x520;
@@ -465,7 +482,7 @@ bool UpdateEnvironmentCodePatches();
 void LogDiagnostics();
 void ToggleTrinket(std::size_t index);
 void DrawLoadoutOverlay();
-void UpdateTrinketEditBypass();
+bool UpdateTrinketEditPatches();
 
 constexpr float kChinesePanelFontSize = 24.0F;
 
@@ -525,6 +542,64 @@ bool SetExecutableByte(std::uint8_t* address, std::uint8_t original,
                      ".");
     }
     return restored;
+}
+
+// Same contract as SetExecutableByte, for a short instruction sequence.
+bool SetExecutableBytes(std::uint8_t* address,
+                        const std::uint8_t* original,
+                        const std::uint8_t* replacement, std::size_t length,
+                        bool enabled, bool& applied, const char* label) {
+    if (address == nullptr) {
+        Runtime::Log(std::string(label) + " patch address is unavailable.");
+        return false;
+    }
+    const std::uint8_t* expected = applied ? replacement : original;
+    const std::uint8_t* desired = enabled ? replacement : original;
+    if (std::memcmp(address, expected, length) != 0 &&
+        std::memcmp(address, desired, length) != 0) {
+        Runtime::Log(std::string(label) +
+                     " patch bytes were changed by another component.");
+        return false;
+    }
+    if (std::memcmp(address, desired, length) == 0) {
+        applied = enabled;
+        return true;
+    }
+
+    DWORD oldProtection = 0;
+    if (!VirtualProtect(address, length, PAGE_EXECUTE_READWRITE,
+                        &oldProtection)) {
+        Runtime::Log(std::string("VirtualProtect failed for ") + label + ".");
+        return false;
+    }
+    std::memcpy(address, desired, length);
+    FlushInstructionCache(GetCurrentProcess(), address, length);
+    DWORD ignoredProtection = 0;
+    const bool restored =
+        VirtualProtect(address, length, oldProtection, &ignoredProtection) != 0;
+    applied = enabled;
+    if (!restored) {
+        Runtime::Log(std::string("Protection restore failed for ") + label +
+                     ".");
+    }
+    return restored;
+}
+
+bool UpdateTrinketEditPatches() {
+    const bool enabled =
+        Runtime::forceTrinketEdit.load(std::memory_order_relaxed);
+    bool success = SetExecutableBytes(
+        g_trinketEditStateCheck, kTrinketEditStateCheckOriginal.data(),
+        kTrinketEditStateCheckPatched.data(),
+        kTrinketEditStateCheckOriginal.size(), enabled,
+        g_trinketEditStatePatched, "trinket edit gate (state)");
+    success = SetExecutableBytes(
+                  g_trinketEditSwapCheck, kTrinketEditSwapCheckOriginal.data(),
+                  kTrinketEditSwapCheckPatched.data(),
+                  kTrinketEditSwapCheckOriginal.size(), enabled,
+                  g_trinketEditSwapPatched, "trinket edit gate (swap)") &&
+              success;
+    return success;
 }
 
 bool UpdateEnvironmentCodePatches() {
@@ -723,6 +798,7 @@ void HandleHotkeys() {
     if (g_ignoreWindKey.Pressed()) {
         if (controlDown) {
             ToggleSetting(Runtime::forceTrinketEdit, "Trinket edit anywhere");
+            UpdateTrinketEditPatches();
         } else {
             ToggleSetting(Runtime::ignoreWind, "Ignore wind");
             UpdateEnvironmentCodePatches();
@@ -1264,7 +1340,10 @@ void DrawPanel() {
     std::snprintf(buffer, sizeof(buffer),
                   useChinese ? "Ctrl+6  任意位置编辑护符：%s"
                              : "Ctrl+6  Edit trinkets anywhere: %s",
-                  forceTrinketEdit ? enabledLabel : disabledLabel);
+                  (g_trinketEditStateCheck == nullptr ||
+                   g_trinketEditSwapCheck == nullptr)
+                      ? "N/A"
+                      : (forceTrinketEdit ? enabledLabel : disabledLabel));
     rightRows[6] = buffer;
 
     ImFont* const panelFont =
@@ -1381,7 +1460,6 @@ void __fastcall HookMapUpdateGameplay() {
 
 void HookImGuiRender() {
     HandleHotkeys();
-    UpdateTrinketEditBypass();
     DrawPanel();
     if (g_loadoutEditorOpen) {
         DrawLoadoutOverlay();
@@ -1422,6 +1500,38 @@ std::uint8_t* ResolveCodePatchByte(HMODULE game, std::size_t imageSize,
         info.State != MEM_COMMIT || info.AllocationBase != game ||
         (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0 ||
         *address != expected) {
+        Runtime::Log(std::string("Code patch signature mismatch: ") + label);
+        return nullptr;
+    }
+    const DWORD protection = info.Protect & 0xFF;
+    const bool executable = protection == PAGE_EXECUTE ||
+                            protection == PAGE_EXECUTE_READ ||
+                            protection == PAGE_EXECUTE_READWRITE ||
+                            protection == PAGE_EXECUTE_WRITECOPY;
+    if (!executable) {
+        Runtime::Log(std::string("Code patch target is not executable: ") +
+                     label);
+        return nullptr;
+    }
+    return address;
+}
+
+// Resolves a code patch site whose original bytes are known exactly.
+template <std::size_t N>
+std::uint8_t* ResolveCodePatchBytes(HMODULE game, std::size_t imageSize,
+                                    std::uintptr_t rva,
+                                    const std::array<std::uint8_t, N>& original,
+                                    const char* label) {
+    if (rva >= imageSize || N > imageSize - rva) {
+        Runtime::Log(std::string("Code patch RVA is outside mio.exe: ") + label);
+        return nullptr;
+    }
+    auto* address = reinterpret_cast<std::uint8_t*>(game) + rva;
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info) ||
+        info.State != MEM_COMMIT || info.AllocationBase != game ||
+        (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0 ||
+        std::memcmp(address, original.data(), N) != 0) {
         Runtime::Log(std::string("Code patch signature mismatch: ") + label);
         return nullptr;
     }
@@ -1484,18 +1594,35 @@ int __fastcall HookTrinketSlotCost(const GameString& trinket) {
                : originalCost;
 }
 
-bool MatchesTrinketId(const GameString& trinket, const char* id,
-                      std::uint32_t length) {
-    return trinket.data != nullptr && trinket.size == length &&
-           std::memcmp(trinket.data, id, length) == 0;
-}
-
 bool ForceSelfAwarenessHud() {
     return Runtime::forceSelfAwarenessHud.load(std::memory_order_relaxed);
 }
 
 bool ForceAnalyzerHud() {
     return Runtime::forceAnalyzerHud.load(std::memory_order_relaxed);
+}
+
+// The game queries a trinket with either the bare id ("ANALYZER") or the
+// equipped form ("TRINKET:ANALYZER") depending on the call site - for example
+// Game::update_analyzer uses the prefixed form with Mio::has_trinket. Accept
+// both so every reader sees the same answer. 1 = Self-Awareness, 2 = Analyzer.
+int ForcedTrinketKind(const GameString& trinket) {
+    if (trinket.data == nullptr) {
+        return 0;
+    }
+    const char* id = trinket.data;
+    std::size_t size = trinket.size;
+    if (size > 8 && std::memcmp(id, "TRINKET:", 8) == 0) {
+        id += 8;
+        size -= 8;
+    }
+    if (size == 3 && std::memcmp(id, "HUD", 3) == 0) {
+        return 1;
+    }
+    if (size == 8 && std::memcmp(id, "ANALYZER", 8) == 0) {
+        return 2;
+    }
+    return 0;
 }
 
 // Both question paths are answered, so every consumer of "is the HUD trinket
@@ -1507,13 +1634,12 @@ bool __fastcall HookMioHasTrinket(void* mio, const GameString& trinket) {
     if (g_originalMioHasTrinket(mio, trinket)) {
         return true;
     }
-    if (ForceSelfAwarenessHud() &&
-        MatchesTrinketId(trinket, kSelfAwarenessTrinketId, 3)) {
+    const int kind = ForcedTrinketKind(trinket);
+    if (kind == 1 && ForceSelfAwarenessHud()) {
         g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
-    if (ForceAnalyzerHud() &&
-        MatchesTrinketId(trinket, kAnalyzerTrinketId, 8)) {
+    if (kind == 2 && ForceAnalyzerHud()) {
         g_analyzerQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -1524,13 +1650,12 @@ bool __fastcall HookMioHasTrinketEquiped(void* mio, const GameString& trinket) {
     if (g_originalMioHasTrinketEquiped(mio, trinket)) {
         return true;
     }
-    if (ForceSelfAwarenessHud() &&
-        MatchesTrinketId(trinket, kSelfAwarenessEquippedTrinketId, 11)) {
+    const int kind = ForcedTrinketKind(trinket);
+    if (kind == 1 && ForceSelfAwarenessHud()) {
         g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
-    if (ForceAnalyzerHud() &&
-        MatchesTrinketId(trinket, kAnalyzerEquippedTrinketId, 16)) {
+    if (kind == 2 && ForceAnalyzerHud()) {
         g_analyzerQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
@@ -1541,49 +1666,16 @@ bool __fastcall HookMioHasTrinketSlow(void* mio, const GameString& trinket) {
     if (g_originalMioHasTrinketSlow(mio, trinket)) {
         return true;
     }
-    if (ForceSelfAwarenessHud() &&
-        MatchesTrinketId(trinket, kSelfAwarenessTrinketId, 3)) {
+    const int kind = ForcedTrinketKind(trinket);
+    if (kind == 1 && ForceSelfAwarenessHud()) {
         g_hudQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
-    if (ForceAnalyzerHud() &&
-        MatchesTrinketId(trinket, kAnalyzerTrinketId, 8)) {
+    if (kind == 2 && ForceAnalyzerHud()) {
         g_analyzerQueryHits.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
     return false;
-}
-
-// While any game menu is open, report the checkpoint state as "standing at the
-// gate" so the trinket matrix stays editable away from a gate. The original value
-// is restored as soon as the menu closes, so nothing leaks into normal play.
-void UpdateTrinketEditBypass() {
-    static bool overrideActive = false;
-    if (g_game == nullptr ||
-        !Runtime::forceTrinketEdit.load(std::memory_order_relaxed)) {
-        return;
-    }
-    auto* const bytes = static_cast<std::uint8_t*>(g_game);
-    const std::uint32_t currentMenu =
-        *reinterpret_cast<const std::uint32_t*>(bytes + kGameCurrentMenuOffset);
-    auto* const state = reinterpret_cast<std::uint32_t*>(
-        bytes + kMioCheckpointStateGameOffset);
-    auto* const wantsToLeave =
-        bytes + kMioCheckpointLeaveGameOffset;
-
-    if (currentMenu != 0) {
-        if (!overrideActive && *state == 3) {
-            *state = 2;
-            *wantsToLeave = 0;
-            overrideActive = true;
-        }
-    } else if (overrideActive) {
-        if (*state == 2) {
-            *state = 3;
-            *wantsToLeave = 1;
-        }
-        overrideActive = false;
-    }
 }
 
 // Reads Hud::opacity through the same chain Game::update_camera uses:
@@ -2209,6 +2301,18 @@ bool Install() {
         g_getFontSize = reinterpret_cast<GetFontSizeFn>(getFontSizeTarget);
     }
 
+    g_trinketEditStateCheck = ResolveCodePatchBytes(
+        game, imageSize, kTrinketEditStateCheckRva,
+        kTrinketEditStateCheckOriginal, "trinket edit gate (state)");
+    g_trinketEditSwapCheck = ResolveCodePatchBytes(
+        game, imageSize, kTrinketEditSwapCheckRva,
+        kTrinketEditSwapCheckOriginal, "trinket edit gate (swap)");
+    if (g_trinketEditStateCheck == nullptr ||
+        g_trinketEditSwapCheck == nullptr) {
+        Runtime::Log("Edit-trinkets-anywhere is unavailable on this build; "
+                     "the remaining hooks stay enabled.");
+    }
+
     const auto equipTrinketTarget = ResolveAndValidate(
         getMethodOffset, game, imageSize, kEquipTrinketMethod, kEquipTrinketRva,
         std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41,
@@ -2511,6 +2615,10 @@ bool Install() {
             L"Environment code patches could not be applied.");
         Runtime::Log("Environment code patch activation failed.");
         return false;
+    }
+
+    if (!UpdateTrinketEditPatches()) {
+        Runtime::Log("Edit-trinkets-anywhere patch could not be applied.");
     }
 
     Runtime::hooksReady.store(true, std::memory_order_release);

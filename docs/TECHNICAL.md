@@ -235,6 +235,40 @@ bool Game::reveal_explored_fog_of_war() {
 
 面板为两列布局：左列 `1`–`9`，右列 `Ctrl+0`–`Ctrl+2`。列宽按每行文本估算（CJK 记 15、ASCII 记 8），面板宽度随内容自适应；放不下两列时回退单列。
 
+## 任意位置装卸护符（矩阵判断补丁）
+
+`Tab_trinkets::ui_update`（RVA `0x1795E0`）每帧计算局部"可编辑"标志，逻辑为：
+
+```text
+0x17ABE2  cmp dword [game+0x1528], 2     ; Mio::Checkpoint::state._value == 2 ?
+0x17ABE9  jne  -> editable = 0
+0x17ABEB  mov  rax, [game+0x1530]        ; checkpoint.node
+0x17ABF2  test rax, rax ; je -> 0
+0x17ABF7  mov  rax, [rax+0x78]           ; Checkpoint_node payload
+0x17ABFB  cmp  byte [rax+1], 0           ; disable_trinket_swap
+0x17ABFF  sete bl                        ; editable
+0x17AC09  mov  [rsp+0x60], bl
+```
+
+注意编译器把 `game + 常数` 折叠成了 RIP 相对地址（`0x10F1118 = game + 0x1528`），所以按 `[reg+disp]` 搜索是找不到的。
+
+补丁（`SetExecutableBytes`，与风力/冰面补丁同一机制）：
+
+| 位置 | 原字节 | 补丁后 | 作用 |
+|---|---|---|---|
+| `0x17ABE2`（9） | `83 3D 2F 65 F7 00 02 75 19` | `90` × 9 | 去掉"必须停在检查点" |
+| `0x17ABFF`（3） | `0F 94 C3` | `B3 01 90` | 忽略 `disable_trinket_swap` |
+
+只改 UI 自己的判断，`mio_body_anim` / `mio_movement` / `Game::update_checkpoints` 等所有其它读写检查点状态的代码不受影响。
+
+**不要**用"改写 `checkpoint.state`"的方式：矩阵在更新阶段读取，渲染阶段才改写永远晚一帧；`mio_body_anim`（`0xA044AB`）每帧把非 3 的值写回 3，两边互相覆盖会让动画状态机每帧翻转（实测严重卡顿）。
+
+## 护符 ID 的两种形式
+
+游戏查护符时两种写法都会出现：`Mio::has_trinket`（快速哈希查询）的调用方传**带前缀**形式，例如 `Game::update_analyzer` 传 `"TRINKET:ANALYZER"`；`has_trinket_slow` / `has_trinket_equiped` 则两种都接受（内部判断前 8 字节是否为 `TRINKET:`）。
+
+因此强制某个护符为"已装备"时必须同时匹配两种形式，否则会漏掉某些读取方——`Ctrl+5`（分析仪）最初失效就是因为只匹配了裸 ID `"ANALYZER"`。现在由 `ForcedTrinketKind()` 统一处理，`has_trinket` / `has_trinket_equiped` / `has_trinket_slow` 三个入口共用。
+
 ## 护符槽位消耗为原值的 1/5
 
 游戏通过统一的 `trinket_slot_cost(String const&)` 取得护符槽位值。替代函数先调用原函数，再对返回的整数执行 `originalCost / 5`。
