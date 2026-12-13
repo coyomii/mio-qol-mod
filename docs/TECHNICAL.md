@@ -272,7 +272,7 @@ bool Game::reveal_explored_fog_of_war() {
 
 **不要**用"改写 `checkpoint.state`"的方式：矩阵在更新阶段读取，渲染阶段才改写永远晚一帧；`mio_body_anim`（`0xA044AB`）每帧把非 3 的值写回 3，两边互相覆盖会让动画状态机每帧翻转（实测严重卡顿）。
 
-## 传送（`Ctrl+K`，原生传送图）与崩溃记录
+## 传送（`Ctrl+3`，原生传送图）与崩溃记录
 
 传送走游戏原生路径，Mod 只置位游戏自己的请求字节，从不直接调用 `Game::open_menu`。
 
@@ -292,7 +292,7 @@ bool Game::reveal_explored_fog_of_war() {
 
 | 步骤 | 位置 | 说明 |
 |---|---|---|
-| 热键 | `HandleHotkeys`（`Ctrl+K`） | 仅当 `current_menu == 0` 时把 `Game+0x2723B` 置 1，写 breadcrumb 与日志 |
+| 热键 | `HandleHotkeys`（`Ctrl+3`） | 仅当 `current_menu == 0` 时把 `Game+0x2723B` 置 1，写 breadcrumb 与日志 |
 | 消费 | 游戏自己的 `Travel_map::pre_sim_update` | 由它调用 `open_menu(4)`，Mod 不参与 |
 | 跟踪 | `HookMapUpdateGameplay` → `ServicePendingTravelMenu` | 字节被清 → 记录耗时与 `pre_sim_update` 调用次数；180 帧未清 → 由 Mod 清回 0 并记日志 |
 | 观察 | 同上 | 每帧读 `Game.fast_travel.state._value`，变化时写日志 |

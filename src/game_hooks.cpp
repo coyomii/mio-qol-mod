@@ -517,9 +517,6 @@ KeyLatch g_ignoreWindKey{'6', VK_NUMPAD6};
 KeyLatch g_ignoreIceKey{'7', VK_NUMPAD7};
 KeyLatch g_moneyMultiplierKey{'8', VK_NUMPAD8};
 KeyLatch g_stablePointKey{'9', VK_NUMPAD9};
-// Travel is bound to Ctrl+K for now: Ctrl+3 kept colliding with the
-// number row while testing.
-KeyLatch g_travelKey{'K'};
 KeyLatch g_editorUpKey{VK_UP};
 KeyLatch g_editorDownKey{VK_DOWN};
 KeyLatch g_editorLeftKey{VK_LEFT};
@@ -876,7 +873,6 @@ void SynchronizeHotkeys() {
     g_ignoreIceKey.Synchronize();
     g_moneyMultiplierKey.Synchronize();
     g_stablePointKey.Synchronize();
-    g_travelKey.Synchronize();
 }
 
 // Logs every menu transition with its kind so a recorded tuner interaction can be
@@ -1114,12 +1110,11 @@ void HandleHotkeys() {
         }
     }
     if (g_infiniteJumpKey.Pressed()) {
-        ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
-    }
-    if (g_travelKey.Pressed()) {
         if (controlDown) {
             ProbeTravelMap();
             RequestTravelMenu();
+        } else {
+            ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
         }
     }
     if (g_zeroEnergyKey.Pressed()) {
@@ -1680,8 +1675,8 @@ void DrawPanel() {
                                                      : disabledLabel));
     rightRows[2] = buffer;
     std::snprintf(buffer, sizeof(buffer), "%s",
-                  useChinese ? "Ctrl+K  传送（原生传送图）"
-                             : "Ctrl+K  Travel (native map)");
+                  useChinese ? "Ctrl+3  传送（原生传送图）"
+                             : "Ctrl+3  Travel (native map)");
     rightRows[3] = buffer;
     const bool forceAnalyzerHud =
         Runtime::forceAnalyzerHud.load(std::memory_order_relaxed);
