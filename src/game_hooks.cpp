@@ -134,15 +134,9 @@ using MioHasTrinketEquipedFn = bool(__fastcall*)(void* mio,
                                                  const GameString& trinket);
 using RevealExploredFogFn = bool(__fastcall*)(void* game);
 using OpenMenuFn = void(__fastcall*)(void* game, std::uint32_t kind);
-using CalcTextSizeAFn = ImVec2(__fastcall*)(const ImFont* font, float size,
-                                           float maxWidth, float wrapWidth,
-                                           const char* textBegin,
-                                           const char* textEnd,
-                                           const char** remaining);
-using CalcTextSizeFn = ImVec2(__fastcall*)(const char* textBegin,
-                                           const char* textEnd,
-                                           bool hideAfterDoubleHash,
-                                           float wrapWidth);
+using GetFontSizeFn = float(__fastcall*)();
+using EquipTrinketFn = void(__fastcall*)(void* mio, const GameString& id);
+using UnequipTrinketFn = void(__fastcall*)(void* mio, const GameString& id);
 using MapUpdateGameplayFn = void(__fastcall*)();
 using LocaTryTranslateFn = GameString*(__fastcall*)(void* loca,
                                                     const GameString& key);
@@ -255,8 +249,12 @@ void* g_game = nullptr;
 RevealExploredFogFn g_revealExploredFog = nullptr;
 std::size_t g_shieldPointsOffset = 0;
 OpenMenuFn g_originalOpenMenu = nullptr;
-CalcTextSizeAFn g_calcTextSizeA = nullptr;
-CalcTextSizeFn g_calcTextSize = nullptr;
+GetFontSizeFn g_getFontSize = nullptr;
+EquipTrinketFn g_equipTrinket = nullptr;
+UnequipTrinketFn g_unequipTrinket = nullptr;
+bool g_loadoutEditorOpen = false;
+int g_loadoutIndex = 0;
+std::uint32_t g_pendingMenuKind = 0;
 std::size_t g_additionalShieldsOffset = 0;
 MapUpdateGameplayFn g_originalMapUpdateGameplay = nullptr;
 CombatHitArray* g_combatHits = nullptr;
@@ -300,8 +298,13 @@ constexpr std::uintptr_t kMapUpdateGameplayRva = 0xA2C1A0;
 // Passive probe: the only safe way to learn how the tuner opens its menus is
 // to watch Game::open_menu while the player uses one.
 constexpr std::uintptr_t kOpenMenuRva = 0x5F0EF0;
-constexpr std::uintptr_t kCalcTextSizeARva = 0x4A2D40;
-constexpr std::uintptr_t kCalcTextSizeRva = 0x42CCA0;
+constexpr std::uintptr_t kGetFontSizeRva = 0x4499B0;
+constexpr float kPanelGlyphFallback = 17.0F;
+constexpr std::uintptr_t kEquipTrinketRva = 0x9E1560;
+constexpr std::uintptr_t kUnequipTrinketRva = 0x9E1A10;
+constexpr std::uintptr_t kMioMovementRvaUnused = 0;  // placeholder
+constexpr std::size_t kGameCurrentMenuOffset = 0x24E40;
+constexpr std::size_t kGameNextMenuOffset = 0x24E44;
 
 // Mio::Life::shield_points / additional_shields are plain signed chars.
 constexpr std::uintptr_t kMioLifeRva = 0x520;
@@ -320,12 +323,12 @@ constexpr char kMapUpdateGameplayMethod[] =
     "void __cdecl map_update_gameplay(void)";
 constexpr char kOpenMenuMethod[] =
     "public: void __cdecl Game::open_menu(enum Game::Kind_menu)";
-constexpr char kCalcTextSizeAMethod[] =
-    "public: struct ImVec2 __cdecl ImFont::CalcTextSizeA(float,float,float,"
-    "char const *,char const *,char const * *)";
-constexpr char kCalcTextSizeMethod[] =
-    "struct ImVec2 __cdecl ImGui::CalcTextSize(char const *,char const *,"
-    "bool,float)";
+constexpr char kGetFontSizeMethod[] =
+    "float __cdecl ImGui::GetFontSize(void)";
+constexpr char kEquipTrinketMethod[] =
+    "public: void __cdecl Mio::equip_trinket(struct String const &)";
+constexpr char kUnequipTrinketMethod[] =
+    "public: void __cdecl Mio::unequip_trinket(struct String const &)";
 constexpr char kLocaTryTranslateMethod[] =
     "public: struct String * __cdecl Loca::try_translate(struct String const "
     "&)";
@@ -430,6 +433,11 @@ KeyLatch g_ignoreWindKey{'6', VK_NUMPAD6};
 KeyLatch g_ignoreIceKey{'7', VK_NUMPAD7};
 KeyLatch g_moneyMultiplierKey{'8', VK_NUMPAD8};
 KeyLatch g_stablePointKey{'9', VK_NUMPAD9};
+KeyLatch g_editorUpKey{VK_UP};
+KeyLatch g_editorDownKey{VK_DOWN};
+KeyLatch g_editorLeftKey{VK_LEFT};
+KeyLatch g_editorRightKey{VK_RIGHT};
+KeyLatch g_editorToggleKey{VK_RETURN, VK_SPACE};
 bool g_keysInitialized = false;
 ULONGLONG g_stablePointHoldStarted = 0;
 bool g_stablePointHoldTriggered = false;
@@ -442,6 +450,8 @@ void TriggerStablePointReturn();
 void ClearIgnoredEnvironmentState(void* mio);
 bool UpdateEnvironmentCodePatches();
 void LogDiagnostics();
+void ToggleTrinket(std::size_t index);
+void DrawLoadoutOverlay();
 
 constexpr float kChinesePanelFontSize = 24.0F;
 
@@ -594,26 +604,30 @@ void __fastcall HookOpenMenu(void* game, std::uint32_t kind) {
     g_originalOpenMenu(game, kind);
 }
 
-// Kind_menu values recorded from a real tuner interaction: 4 opens the travel
-// map, 1 opens the trinket screen. Only ask for a menu while none is active so
-// the state machine always starts from a clean "no menu" state.
-void RequestOpenMenu(std::uint32_t kind, const char* label) {
-    if (g_game == nullptr || g_originalOpenMenu == nullptr) {
+// Kind_menu values recorded from a real tuner interaction: 4 = travel map,
+// 1 = trinket screen. Calling Game::open_menu() from the render hook only flips
+// the state fields without building the UI (and leaves audio parameters reading
+// a half-open menu), so instead the pending field Game::next_menu is set: the
+// game's own fixed update applies it at the right moment.
+void RequestNextMenu(std::uint32_t kind, const char* label) {
+    if (g_game == nullptr) {
         Runtime::Log(std::string(label) + " is unavailable on this build.");
         return;
     }
-    const auto* const gameBytes = static_cast<const std::uint8_t*>(g_game);
-    const std::uint32_t current =
-        *reinterpret_cast<const std::uint32_t*>(gameBytes + 0x24E40);
-    const std::uint32_t next =
-        *reinterpret_cast<const std::uint32_t*>(gameBytes + 0x24E44);
+    auto* const gameBytes = static_cast<std::uint8_t*>(g_game);
+    auto* const currentMenu =
+        reinterpret_cast<std::uint32_t*>(gameBytes + 0x24E40);
+    auto* const nextMenu =
+        reinterpret_cast<std::uint32_t*>(gameBytes + 0x24E44);
     char line[128]{};
-    std::snprintf(line, sizeof(line),
-                  "open_menu request kind=%u current=%u next=%u", kind, current,
-                  next);
+    std::snprintf(line, sizeof(line), "next_menu request kind=%u current=%u",
+                  kind, *currentMenu);
     Runtime::AppendDiagnostic(line);
-    g_originalOpenMenu(g_game, kind);
-    Runtime::Log(std::string(label) + " requested.");
+    if (*currentMenu == kind) {
+        return;
+    }
+    *nextMenu = kind;
+    Runtime::Log(std::string(label) + " queued.");
 }
 
 void HandleHotkeys() {
@@ -657,16 +671,40 @@ void HandleHotkeys() {
     }
     if (g_infiniteJumpKey.Pressed()) {
         if (controlDown) {
-            RequestOpenMenu(4, "Travel map");
+            if (g_game != nullptr && g_originalOpenMenu != nullptr) {
+                g_pendingMenuKind = 4;
+                Runtime::AppendDiagnostic("travel menu queued");
+                Runtime::Log("Travel map queued.");
+            }
         } else {
             ToggleSetting(Runtime::infiniteDoubleJump, "Infinite double jump");
         }
     }
     if (g_zeroEnergyKey.Pressed()) {
         if (controlDown) {
-            RequestOpenMenu(1, "Trinket menu");
+            g_loadoutEditorOpen = !g_loadoutEditorOpen;
+            Runtime::Log(g_loadoutEditorOpen ? "Loadout editor opened."
+                                             : "Loadout editor closed.");
         } else {
             ToggleSetting(Runtime::zeroEnergyCost, "Zero energy cost");
+        }
+    }
+
+    if (g_loadoutEditorOpen) {
+        if (g_editorUpKey.Pressed()) {
+            g_loadoutIndex = (std::max)(0, g_loadoutIndex - 1);
+        }
+        if (g_editorDownKey.Pressed()) {
+            g_loadoutIndex = (std::min)(41, g_loadoutIndex + 1);
+        }
+        if (g_editorLeftKey.Pressed()) {
+            g_loadoutIndex = (std::max)(0, g_loadoutIndex - 21);
+        }
+        if (g_editorRightKey.Pressed()) {
+            g_loadoutIndex = (std::min)(41, g_loadoutIndex + 21);
+        }
+        if (g_editorToggleKey.Pressed()) {
+            ToggleTrinket(static_cast<std::size_t>(g_loadoutIndex));
         }
     }
     if (g_damageMultiplierKey.Pressed()) {
@@ -820,62 +858,240 @@ ImFont* ResolveChinesePanelFont() {
 
 // Rough width estimate for a UTF-8 row drawn with the panel font: CJK glyphs are
 // full-width, ASCII roughly half. Only used to keep the two columns snug.
-// Runs the game's own text measurement. The ImGui atlas may still be building on
-// the first frames, so any fault is swallowed and reported as "no measurement";
-// the caller then falls back to the character-based estimate. Only POD locals are
-// used here, which is what MSVC requires inside __try.
-float MeasureRowNoThrow(const char* text, ImFont* panelFont) {
-    // If the first attempt faults, stop trying for the rest of the session.
-    static bool measurementDisabled = false;
-    if (measurementDisabled) {
-        return 0.0F;
+// The panel text is drawn with the game's own ImGui font, so one glyph is about
+// as wide as the current ImGui font height. Reading that height is a single
+// global read; it is guarded because an early frame may not have a context yet.
+// The 42 save-file trinket ids, in save order, with their vanilla slot cost.
+struct TrinketEntry {
+    const char* id;
+    int cost;
+};
+
+constexpr std::array<TrinketEntry, 42> kTrinketTable{{
+    {"GLIDE_STATIC", 40},       {"HEAL_GROUND", 40},
+    {"HOOK_SLASH", 40},         {"ALEXANDERS_FATE", 30},
+    {"CARLO_HOOK", 30},         {"DECOY", 30},
+    {"ORB_BLOCK", 30},          {"PACIFIC", 30},
+    {"SCRAP_ATTACK", 30},       {"TURBO_GLIDE", 30},
+    {"VAMPIRE", 30},            {"BERSERKER", 20},
+    {"BETTER_DODGE", 20},       {"BIG_ENERGY_DRAIN", 20},
+    {"COUNTER_ATTACK", 20},     {"DOUBLE_DAMAGES", 20},
+    {"ENERGY_EMPTY_ATTACK", 20}, {"FOUNTAIN_OVERLOAD", 20},
+    {"GLIDE_BERSERKER", 20},    {"GOO_REVENGE", 20},
+    {"HEAVY_ATTACK", 20},       {"HOOK_BERSERKER", 20},
+    {"LAST_CHANCE", 20},        {"SHIELD_INC", 20},
+    {"SPIDER_BERSERKER", 20},   {"STAGGER_ATTACK", 20},
+    {"ANALYZER", 5},            {"FAST_RECOVERY", 5},
+    {"KINETIC_CONVERSION", 5},  {"LOOT_SUPER_SCRAPS", 10},
+    {"MAINTENANCE_EXPERT", 10}, {"MORE_SCRAPS", 10},
+    {"ORB_RECOVERY", 10},       {"QUICK_RECHARGE", 10},
+    {"KURO_CHARM", -5},         {"LESS_SCRAPS", -5},
+    {"SHIELD_DEC", -15},        {"SLOW_ENERGY", -15},
+    {"DAREDEVIL", -25},         {"GLASS_CANNON", -35},
+    {"DRY_FOUNTAINS", -15},     {"HUD", 5},
+}};
+
+struct TrinketIdStorage {
+    char text[40];
+    GameString string;
+};
+std::array<TrinketIdStorage, 42> g_trinketIds;
+bool g_trinketIdsReady = false;
+
+void EnsureTrinketIds() {
+    if (g_trinketIdsReady) {
+        return;
     }
-    float width = 0.0F;
-    __try {
-        if (panelFont != nullptr && g_calcTextSizeA != nullptr) {
-            const ImVec2 size = g_calcTextSizeA(
-                panelFont, kChinesePanelFontSize, 3.0e38F, 0.0F, text, nullptr,
-                nullptr);
-            width = size.x;
-        } else if (g_calcTextSize != nullptr) {
-            const ImVec2 size = g_calcTextSize(text, nullptr, true, 0.0F);
-            width = size.x;
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        width = 0.0F;
-        measurementDisabled = true;
+    for (std::size_t index = 0; index < kTrinketTable.size(); ++index) {
+        std::snprintf(g_trinketIds[index].text,
+                      sizeof(g_trinketIds[index].text), "TRINKET:%s",
+                      kTrinketTable[index].id);
+        g_trinketIds[index].string.data = g_trinketIds[index].text;
+        g_trinketIds[index].string.size = static_cast<std::uint32_t>(
+            std::strlen(g_trinketIds[index].text));
+        g_trinketIds[index].string.isStatic = 1;
     }
-    if (!std::isfinite(width) || width <= 0.0F) {
-        return 0.0F;
-    }
-    return width;
+    g_trinketIdsReady = true;
 }
 
-// Measures a row with the same font and size the panel draws it with, so the two
-// columns sit next to each other on any resolution or UI scale.
-float MeasureRow(const std::string& text, ImFont* panelFont) {
-    const float measured = MeasureRowNoThrow(text.c_str(), panelFont);
-    if (measured > 0.0F) {
-        return measured;
+bool IsTrinketEquipped(std::size_t index) {
+    if (g_originalMioHasTrinketEquiped == nullptr || g_mio == nullptr ||
+        index >= g_trinketIds.size()) {
+        return false;
     }
+    return g_originalMioHasTrinketEquiped(g_mio, g_trinketIds[index].string);
+}
+
+// Equip / unequip through the game's own entry points, so slot rules, the active
+// set refresh and the save data stay consistent; only the "must be at a tune
+// station" UI gate is bypassed.
+void ToggleTrinket(std::size_t index) {
+    EnsureTrinketIds();
+    if (index >= kTrinketTable.size() || g_mio == nullptr) {
+        return;
+    }
+    if (IsTrinketEquipped(index)) {
+        if (g_unequipTrinket != nullptr) {
+            g_unequipTrinket(g_mio, g_trinketIds[index].string);
+            Runtime::Log(std::string("Unequipped ") + kTrinketTable[index].id);
+        }
+    } else if (g_equipTrinket != nullptr) {
+        g_equipTrinket(g_mio, g_trinketIds[index].string);
+        Runtime::Log(std::string("Equipped ") + kTrinketTable[index].id);
+    }
+}
+
+void DrawLoadoutEditor(ImDrawList* drawList, ImFont* panelFont,
+                       const ImVec2& workPosition, const ImVec2& workSize) {
+    EnsureTrinketIds();
+    constexpr std::size_t columns = 2;
+    constexpr std::size_t rowsPerColumn = 21;
+    constexpr float rowStep = 24.0F;
+    constexpr float margin = 16.0F;
+    constexpr float padding = 12.0F;
+    constexpr float columnWidth = 250.0F;
+
+    const float panelWidth =
+        (padding * 2.0F) + columnWidth * static_cast<float>(columns);
+    const float panelHeight = 58.0F + rowStep * static_cast<float>(rowsPerColumn);
+    if (workSize.x < panelWidth + margin * 2.0F ||
+        workSize.y < panelHeight + margin * 2.0F) {
+        return;
+    }
+
+    const float panelX = workPosition.x + margin;
+    const float panelY = workPosition.y + margin;
+    g_addRectFilled(drawList, ImVec2{panelX, panelY},
+                    ImVec2{panelX + panelWidth, panelY + panelHeight},
+                    ImColor(8, 12, 20, 236), 8.0F, 0);
+
+    const auto addText = [drawList, panelFont](float x, float y,
+                                               std::uint32_t color,
+                                               const char* text) {
+        const ImVec2 position{x, y};
+        if (panelFont != nullptr && g_addTextWithFont != nullptr) {
+            g_addTextWithFont(drawList, panelFont, kChinesePanelFontSize,
+                              position, color, text, nullptr, 0.0F, nullptr);
+        } else {
+            g_addText(drawList, position, color, text, nullptr);
+        }
+    };
+
+    constexpr std::uint32_t titleColor = ImColor(125, 211, 252);
+    constexpr std::uint32_t equippedColor = ImColor(74, 222, 128);
+    constexpr std::uint32_t idleColor = ImColor(203, 213, 225);
+    constexpr std::uint32_t highlightColor = ImColor(37, 99, 235, 180);
+
+    int usedSlots = 0;
+    for (std::size_t index = 0; index < kTrinketTable.size(); ++index) {
+        if (IsTrinketEquipped(index)) {
+            usedSlots += kTrinketTable[index].cost;
+        }
+    }
+
+    char header[128]{};
+    std::snprintf(header, sizeof(header),
+                  "护符装卸  Ctrl+4 关闭  已用槽位: %d", usedSlots);
+    addText(panelX + padding, panelY + 10.0F, titleColor, header);
+    addText(panelX + padding, panelY + 32.0F, idleColor,
+            "方向键选择   Enter 装备/卸下");
+
+    const int clampedIndex = (std::max)(0, (std::min)(g_loadoutIndex, 41));
+    const std::size_t selectedColumn =
+        static_cast<std::size_t>(clampedIndex) / rowsPerColumn;
+    const std::size_t selectedRow =
+        static_cast<std::size_t>(clampedIndex) % rowsPerColumn;
+
+    g_addRectFilled(
+        drawList,
+        ImVec2{panelX + padding - 6.0F,
+               panelY + 56.0F + rowStep * static_cast<float>(selectedRow) - 2.0F},
+        ImVec2{panelX + padding + columnWidth,
+               panelY + 56.0F + rowStep * static_cast<float>(selectedRow + 1) -
+                   2.0F},
+        highlightColor, 4.0F, 0);
+
+    char line[96]{};
+    for (std::size_t index = 0; index < kTrinketTable.size(); ++index) {
+        const std::size_t column = index / rowsPerColumn;
+        if (column >= columns) {
+            continue;
+        }
+        const std::size_t row = index % rowsPerColumn;
+        const bool equipped = IsTrinketEquipped(index);
+        std::snprintf(line, sizeof(line), "%s %s (%+d)",
+                      equipped ? "[x]" : "[ ]", kTrinketTable[index].id,
+                      kTrinketTable[index].cost);
+        addText(panelX + padding + columnWidth * static_cast<float>(column),
+                panelY + 56.0F + rowStep * static_cast<float>(row),
+                equipped ? equippedColor : idleColor, line);
+    }
+}
+
+void DrawLoadoutOverlay() {
+    if (!g_loadoutEditorOpen || g_getForegroundDrawList == nullptr ||
+        g_addRectFilled == nullptr || g_addText == nullptr ||
+        g_getMainViewport == nullptr) {
+        return;
+    }
+    ImDrawList* drawList = g_getForegroundDrawList();
+    ImGuiViewportPrefix* viewport = g_getMainViewport();
+    if (drawList == nullptr || viewport == nullptr) {
+        return;
+    }
+    if (!std::isfinite(viewport->workPosition.x) ||
+        !std::isfinite(viewport->workSize.x)) {
+        return;
+    }
+    ImFont* const panelFont =
+        Runtime::UseSimplifiedChinese() ? ResolveChinesePanelFont() : nullptr;
+    DrawLoadoutEditor(drawList, panelFont, viewport->workPosition,
+                      viewport->workSize);
+}
+
+float CurrentGlyphWidth() {
+    static bool disabled = false;
+    static float cached = 0.0F;
+    if (cached > 0.0F) {
+        return cached;
+    }
+    if (disabled || g_getFontSize == nullptr) {
+        return kPanelGlyphFallback;
+    }
+    float size = 0.0F;
+    __try {
+        size = g_getFontSize();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        size = 0.0F;
+        disabled = true;
+    }
+    if (!std::isfinite(size) || size < 8.0F || size > 48.0F) {
+        return kPanelGlyphFallback;
+    }
+    cached = size;
+    return cached;
+}
+
+float EstimateRowWidth(const std::string& text) {
+    const float glyphWidth = CurrentGlyphWidth();
     float width = 0.0F;
     for (std::size_t index = 0; index < text.size();) {
         const unsigned char lead = static_cast<unsigned char>(text[index]);
         if (lead < 0x80) {
-            width += kChinesePanelFontSize * 0.55F;
+            width += glyphWidth * 0.55F;
             ++index;
         } else {
-            width += kChinesePanelFontSize;
+            width += glyphWidth;
             index += (lead >= 0xF0) ? 4 : ((lead >= 0xE0) ? 3 : 2);
         }
     }
     return width;
 }
 
-float WidestRow(const std::string* rows, std::size_t count, ImFont* panelFont) {
+float WidestRow(const std::string* rows, std::size_t count) {
     float widest = 0.0F;
     for (std::size_t index = 0; index < count; ++index) {
-        widest = (std::max)(widest, MeasureRow(rows[index], panelFont));
+        widest = (std::max)(widest, EstimateRowWidth(rows[index]));
     }
     return widest;
 }
@@ -931,7 +1147,7 @@ void DrawPanel() {
     const bool liveMapReveal =
         Runtime::liveMapReveal.load(std::memory_order_relaxed);
     const bool liveMapAvailable = g_revealExploredFog != nullptr;
-    const bool menusAvailable = g_originalOpenMenu != nullptr;
+    const bool menusAvailable = g_game != nullptr;
 
     std::array<std::string, 10> leftRows;
     std::array<std::string, 5> rightRows;
@@ -1030,10 +1246,8 @@ void DrawPanel() {
 
     ImFont* const panelFont =
         useChinese ? ResolveChinesePanelFont() : nullptr;
-    const float leftWidth =
-        WidestRow(leftRows.data(), leftRows.size(), panelFont);
-    const float rightWidth =
-        WidestRow(rightRows.data(), rightRows.size(), panelFont);
+    const float leftWidth = WidestRow(leftRows.data(), leftRows.size());
+    const float rightWidth = WidestRow(rightRows.data(), rightRows.size());
 
     constexpr float margin = 16.0F;
     constexpr float padding = 14.0F;
@@ -1143,6 +1357,9 @@ void __fastcall HookMapUpdateGameplay() {
 void HookImGuiRender() {
     HandleHotkeys();
     DrawPanel();
+    if (g_loadoutEditorOpen) {
+        DrawLoadoutOverlay();
+    }
     LogDiagnostics();
     g_originalImGuiRender();
 }
@@ -1520,6 +1737,22 @@ void __fastcall HookMioMovement(void* mio) {
     ClearIgnoredEnvironmentState(mio);
     g_originalMioMovement(mio);
     ClearIgnoredEnvironmentState(mio);
+
+    // Menu transitions must be requested from the game's own update, not from the
+    // render hook: open_menu() builds the UI and resets audio state only here.
+    if (g_pendingMenuKind != 0 && g_game != nullptr &&
+        g_originalOpenMenu != nullptr) {
+        auto* const gameBytes = static_cast<std::uint8_t*>(g_game);
+        const auto current =
+            *reinterpret_cast<const std::uint32_t*>(gameBytes +
+                                                    kGameCurrentMenuOffset);
+        if (current == 0) {
+            const std::uint32_t kind = g_pendingMenuKind;
+            g_pendingMenuKind = 0;
+            g_originalOpenMenu(g_game, kind);
+            Runtime::AppendDiagnostic("open_menu issued from update");
+        }
+    }
 }
 
 void __fastcall HookLootSpawn(const void* loot, Vec3 position,
@@ -1894,22 +2127,33 @@ bool Install() {
                                      0x85, 0xD2, 0x74, 0x41, 0x89, 0xD6,
                                      0x48, 0x89, 0xCF, 0x89});
 
-    const auto calcTextSizeATarget = ResolveAndValidate(
-        getMethodOffset, game, imageSize, kCalcTextSizeAMethod, kCalcTextSizeARva,
-        std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41,
-                                     0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81,
-                                     0xEC, 0xC8});
-    const auto calcTextSizeTarget = ResolveAndValidate(
-        getMethodOffset, game, imageSize, kCalcTextSizeMethod, kCalcTextSizeRva,
-        std::array<std::uint8_t, 16>{0x56, 0x48, 0x83, 0xEC, 0x40, 0x48, 0x89,
-                                     0xCE, 0x48, 0x8B, 0x05, 0xC1, 0x9D, 0xCB,
-                                     0x00, 0x45});
-    if (calcTextSizeATarget != nullptr) {
-        g_calcTextSizeA =
-            reinterpret_cast<CalcTextSizeAFn>(calcTextSizeATarget);
+    const auto getFontSizeTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kGetFontSizeMethod, kGetFontSizeRva,
+        std::array<std::uint8_t, 16>{0x48, 0x8B, 0x05, 0xB9, 0xD0, 0xC9, 0x00,
+                                     0xF3, 0x0F, 0x10, 0x80, 0xA8, 0x1A, 0x00,
+                                     0x00, 0xC3});
+    if (getFontSizeTarget != nullptr) {
+        g_getFontSize = reinterpret_cast<GetFontSizeFn>(getFontSizeTarget);
     }
-    if (calcTextSizeTarget != nullptr) {
-        g_calcTextSize = reinterpret_cast<CalcTextSizeFn>(calcTextSizeTarget);
+
+    const auto equipTrinketTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kEquipTrinketMethod, kEquipTrinketRva,
+        std::array<std::uint8_t, 16>{0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41,
+                                     0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83,
+                                     0xEC, 0x68});
+    const auto unequipTrinketTarget = ResolveAndValidate(
+        getMethodOffset, game, imageSize, kUnequipTrinketMethod,
+        kUnequipTrinketRva,
+        std::array<std::uint8_t, 16>{0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0x48,
+                                     0x89, 0xD6, 0x48, 0x89, 0xCF, 0x48, 0x8B,
+                                     0x05, 0x25});
+    if (equipTrinketTarget != nullptr && unequipTrinketTarget != nullptr) {
+        g_equipTrinket = reinterpret_cast<EquipTrinketFn>(equipTrinketTarget);
+        g_unequipTrinket =
+            reinterpret_cast<UnequipTrinketFn>(unequipTrinketTarget);
+    } else {
+        Runtime::Log("Loadout editor is unavailable on this build; the "
+                     "remaining hooks stay enabled.");
     }
 
     if (revealExploredFogTarget == nullptr ||
