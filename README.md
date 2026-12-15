@@ -2,6 +2,14 @@
 
 一个面向 **MIO: Memories in Orbit** 的开源单机辅助 Mod。本 Mod 只修改当前进程内存，不修改游戏文件或存档。
 
+> **原作者：fiufa**（<https://github.com/fiufa/mio-qol-mod>）
+> 本仓库是 `fiufa/mio-qol-mod` 的个人修改版，遵循 MIT License；
+> 上游已有功能（面板、1–9 开关、护符槽位 ÷5、42 条护符说明中文化等）均为原作者贡献。
+> 本修改版新增/改动：Ctrl+1 自血量常驻、Ctrl+2 地图刷雾、Ctrl+3 传送、
+> Ctrl+5 敌人血量、Ctrl+6 任意位置装卸护符，以及传送落地闪退修复。
+> 运行依赖：[MIO Mod Loader](https://github.com/MIO-Modding/mod-loader) 1.0.2、
+> [MIO Modding API](https://github.com/MIO-Modding/mio-modding-api) 0.1.1（MIO-Modding 组织）。
+
 ## 功能与按键
 -将所有护符效果改写为实际效果。以增强式闪避 / Enhanced Dodge为例：
    - 原始简中：按 `<icon><Btn_parry></icon>` 闪避攻击的时机延长。
@@ -121,3 +129,7 @@ MIO/
 ## 许可证
 
 本项目使用 MIT License。仅建议用于自己的单机游戏。
+
+Copyright (c) 2026 MIO QoL Mod contributors；原作为 fiufa 的
+[MIO QoL Mod](https://github.com/fiufa/mio-qol-mod)。转载或再分发时请保留本声明，
+并注明原作者 fiufa 与本修改版仓库地址。
