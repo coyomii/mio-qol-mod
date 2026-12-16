@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(MioQolMod VERSION 1.3.30 LANGUAGES CXX)
+project(MioQolMod VERSION 1.3.31 LANGUAGES CXX)
 
 option(MIO_QOL_BUILD_PERSONAL_FULL_INSTALLER
     "Build a local-only installer with user-supplied Loader/API binaries" OFF)

@@ -340,6 +340,11 @@ constexpr std::uintptr_t kTravelArrivalLoadRva = 0x5F79BA;
 constexpr std::uintptr_t kTravelArrivalSkipRva = 0x5F79CC;
 constexpr std::array<std::uint8_t, 7> kTravelArrivalLoadOriginal{
     0x48, 0x8B, 0x05, 0x5F, 0x97, 0xAF, 0x00};
+// The two instructions after the load that the cave re-emits:
+//   0x5F79C1  48 8B 40 78             mov rax,[rax+0x78]
+//   0x5F79C5  C7 40 48 00 00 00 00    mov dword [rax+0x48],0
+constexpr std::array<std::uint8_t, 11> kTravelArrivalTailOriginal{
+    0x48, 0x8B, 0x40, 0x78, 0xC7, 0x40, 0x48, 0x00, 0x00, 0x00, 0x00};
 constexpr std::size_t kCheckpointNodeOffset = 0x1530;
 constexpr char kTravelPreSimUpdateMethod[] =
     "public: void __cdecl Travel_map::pre_sim_update(struct Node2 *)";
@@ -764,10 +769,46 @@ bool UpdateTravelArrivalPatch() {
     if (g_travelArrivalLoad == nullptr) {
         return false;
     }
+    // The cave re-emits the two instructions after the load, so they must be
+    // exactly what we expect. A future game build could keep the 7-byte load
+    // signature but change what follows; refuse to patch in that case.
+    const auto* const tail =
+        g_travelArrivalLoad + kTravelArrivalLoadOriginal.size();
+    if (std::memcmp(tail, kTravelArrivalTailOriginal.data(),
+                    kTravelArrivalTailOriginal.size()) != 0) {
+        Runtime::Log("Fast-travel arrival guard: instructions after the load "
+                     "changed; fix disabled.");
+        Runtime::AppendDiagnostic(
+            "travel: arrival guard disabled (tail signature mismatch)");
+        return false;
+    }
+    // Build the jump-back target from the validated load address. Never derive
+    // it from g_game: that is the game object (module base + 0x10EFBF0), not
+    // the module base - the v1.3.24-v1.3.30 bug that crashed normal travel.
+    const auto* const arrivalReturn =
+        g_travelArrivalLoad + (kTravelArrivalSkipRva - kTravelArrivalLoadRva);
+    MEMORY_BASIC_INFORMATION returnInfo{};
+    const DWORD returnProtection =
+        VirtualQuery(arrivalReturn, &returnInfo, sizeof(returnInfo)) ==
+                sizeof(returnInfo)
+            ? (returnInfo.Protect & 0xFF)
+            : 0;
+    const bool returnExecutable =
+        returnProtection == PAGE_EXECUTE ||
+        returnProtection == PAGE_EXECUTE_READ ||
+        returnProtection == PAGE_EXECUTE_READWRITE ||
+        returnProtection == PAGE_EXECUTE_WRITECOPY;
+    if (returnInfo.State != MEM_COMMIT || !returnExecutable) {
+        Runtime::Log("Fast-travel arrival guard: jump-back target is not "
+                     "executable; fix disabled.");
+        Runtime::AppendDiagnostic(
+            "travel: arrival guard disabled (return target not executable)");
+        return false;
+    }
     if (g_travelArrivalCave == nullptr) {
         g_travelArrivalCave = BuildTravelArrivalCave(
             static_cast<std::uint8_t*>(g_game) + kCheckpointNodeOffset,
-            reinterpret_cast<std::uint8_t*>(g_game) + kTravelArrivalSkipRva);
+            const_cast<std::uint8_t*>(arrivalReturn));
         if (g_travelArrivalCave == nullptr) {
             Runtime::Log("Fast-travel arrival guard cave allocation failed.");
             return false;

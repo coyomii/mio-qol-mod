@@ -297,8 +297,14 @@ bool Game::reveal_explored_fog_of_war() {
 | 跟踪 | `HookMapUpdateGameplay` → `ServicePendingTravelMenu` | 字节被清 → 记录耗时与 `pre_sim_update` 调用次数；180 帧未清 → 由 Mod 清回 0 并记日志 |
 | 观察 | 同上 | 每帧读 `Game.fast_travel.state._value`，变化时写日志 |
 | 探针 | `HookTravelPreSimUpdate` | 只读计数，确认当前位置传送图节点是否在运行 |
-| 落地守卫（1） | 代码洞 @`0x5F79BA` | `checkpoint.node` 为空时跳过 `node->payload->state = 0`，非空时与原生一致 |
+| 落地守卫（1） | 代码洞 @`0x5F79BA` | `checkpoint.node` 为空时跳过 `node->payload->state = 0`，非空时与原生一致。跳回地址由**已通过签名校验的 load 地址**推出（`g_travelArrivalLoad + 0x12`），并校验紧随其后的 11 个指令字节与跳回目标的可执行页；v1.3.24–v1.3.30 误把 `g_game`（游戏对象，`base+0x10EFBF0`）当模块基址，导致 **原生传送** 落地跳到 `type_tab` 数据段而 execute 崩溃，v1.3.31 修复 |
 | 落地守卫（2） | `HookUpdateFastTravels` | `state == 2 && checkpoint.node == 0` 时把 `dest_checkpoint` 清零一次，让游戏用 `find_checkpoint(id)` 重新校验；解析失败走游戏自带的安全分支 `0x5F8012 → 0x5F7A15` |
+
+> v1.3.31 修复：代码洞的跳回地址此前错误地用了 `g_game + 0x5F79CC`
+> （`g_game` 是模块基址 `+0x10EFBF0` 的游戏对象），实际落在 `type_tab` 数据页，
+> 只有走到非空节点分支的原生传送才会触发。现在改为从签名校验过的
+> `g_travelArrivalLoad` 推导 `+0x12` 的目标，并校验 `0x5F79C1` 起 11 字节原样、
+> 目标在可执行页内；任一不满足就停用该补丁并写日志。
 
 实测数据（`initialized=1`、`count=18`、`capacity=32`）：传送表在正常游玩时已经是初始化好的，
 `Checkpoint_info` 的 `id` / `map_world_pos` / `discovered` / `can_travel` 都能读出，可用于前置校验。
