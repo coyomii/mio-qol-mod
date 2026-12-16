@@ -91,7 +91,6 @@ if(WIN32)
         UNICODE
         _UNICODE
         MIO_QOL_VERSION=L"${PROJECT_VERSION}"
-        MIO_QOL_VERSION_A="${PROJECT_VERSION}"
     )
     target_link_libraries(mio-qol-installer PRIVATE
         advapi32
@@ -179,7 +178,6 @@ if(WIN32)
             WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
             MIO_QOL_BUNDLE_RUNTIME=1
             MIO_QOL_VERSION=L"${PROJECT_VERSION}"
-            MIO_QOL_VERSION_A="${PROJECT_VERSION}"
         )
         target_link_libraries(mio-qol-personal-installer PRIVATE
             advapi32 bcrypt comctl32 ole32 shell32 winhttp)

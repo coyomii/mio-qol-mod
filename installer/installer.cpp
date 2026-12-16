@@ -540,7 +540,7 @@ bool DownloadFile(const wchar_t* url, const fs::path& output,
             ? WINHTTP_ACCESS_TYPE_NAMED_PROXY
             : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     HINTERNET session = WinHttpOpen(
-        "MIO-QoL-Installer/" MIO_QOL_VERSION_A, accessType,
+        L"MIO-QoL-Installer/" MIO_QOL_VERSION, accessType,
         haveProxy && proxy.lpszProxy ? proxy.lpszProxy
                                     : WINHTTP_NO_PROXY_NAME,
         haveProxy && proxy.lpszProxyBypass ? proxy.lpszProxyBypass
