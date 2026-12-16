@@ -55,7 +55,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE."
 }
 
+$version = (Select-String -LiteralPath (Join-Path $sourceRoot 'CMakeLists.txt') `
+    -Pattern 'project\(MioQolMod VERSION ([0-9]+\.[0-9]+\.[0-9]+)').Matches.Groups[1].Value
 Write-Host "Built: $buildDirectory\mio-qol.dll"
 if ($Configuration -eq 'Release') {
-    Write-Host "Built: $buildDirectory\MIO-QoL-Installer-v1.3.1.exe"
+    Write-Host "Built: $buildDirectory\MIO-QoL-Installer-v$version.exe"
 }

@@ -1,6 +1,6 @@
 # 技术文档：代码架构与实现细节
 
-本文是 MIO QoL Mod 1.3.1 的完整技术说明，覆盖源码分层、DLL 加载、地址与签名验证、功能 Hook、配置持久化、双语界面、安装器、构建和发布。护符逐项数据与审核文本不在本文重复，分别见 [CHARMS.md](CHARMS.md) 和 [CHARM_TEXT_REVIEW.md](CHARM_TEXT_REVIEW.md)。
+本文是 MIO QoL Mod 1.3.30 的完整技术说明，覆盖源码分层、DLL 加载、地址与签名验证、功能 Hook、配置持久化、双语界面、安装器、构建和发布。护符逐项数据与审核文本不在本文重复，分别见 [CHARMS.md](CHARMS.md) 和 [CHARM_TEXT_REVIEW.md](CHARM_TEXT_REVIEW.md)。
 
 ## 设计边界
 
@@ -124,7 +124,7 @@ features 段保存护符除以 5、取消受伤、伤害归零、无限二段跳
 
 ### 私有完全离线安装器
 
-配置 CMake 时开启 MIO_QOL_BUILD_PERSONAL_FULL_INSTALLER=ON，并把 MIO_QOL_RUNTIME_ROOT 指向已有完整运行环境，会额外构建 MIO-QoL-Personal-Full-Installer-v1.3.1.exe。该目标通过资源 ID 201–206 内嵌 Loader/API，完全离线安装；它只进入本地总备份，不进入 Git、GitHub 或公开 Release。
+配置 CMake 时开启 MIO_QOL_BUILD_PERSONAL_FULL_INSTALLER=ON，并把 MIO_QOL_RUNTIME_ROOT 指向已有完整运行环境，会额外构建 MIO-QoL-Personal-Full-Installer-v1.3.30.exe。该目标通过资源 ID 201–206 内嵌 Loader/API，完全离线安装；它只进入本地总备份，不进入 Git、GitHub 或公开 Release。
 
 ## 构建与产物
 
@@ -136,9 +136,9 @@ features 段保存护符除以 5、取消受伤、伤害归零、无限二段跳
 主要输出：
 
     build/release-vendored/mio-qol.dll
-    build/release-vendored/MIO-QoL-Installer-v1.3.1.exe
+    build/release-vendored/MIO-QoL-Installer-v1.3.30.exe
     dist/mio-qol.dll
-    dist/MIO-QoL-Installer-v1.3.1.exe
+    dist/MIO-QoL-Installer-v1.3.30.exe
     dist/mod.json
     dist/SHA256SUMS.txt
 

@@ -2,13 +2,7 @@
 
 一个面向 **MIO: Memories in Orbit** 的开源单机辅助 Mod。本 Mod 只修改当前进程内存，不修改游戏文件或存档。
 
-> **原作者：fiufa**（<https://github.com/fiufa/mio-qol-mod>）
-> 本仓库是 `fiufa/mio-qol-mod` 的个人修改版，遵循 MIT License；
-> 上游已有功能（面板、1–9 开关、护符槽位 ÷5、42 条护符说明中文化等）均为原作者贡献。
-> 本修改版新增/改动：Ctrl+1 自血量常驻、Ctrl+2 地图刷雾、Ctrl+3 传送、
-> Ctrl+5 敌人血量、Ctrl+6 任意位置装卸护符，以及传送落地闪退修复。
-> 运行依赖：[MIO Mod Loader](https://github.com/MIO-Modding/mod-loader) 1.0.2、
-> [MIO Modding API](https://github.com/MIO-Modding/mio-modding-api) 0.1.1（MIO-Modding 组织）。
+本仓库是 [fiufa/mio-qol-mod](https://github.com/fiufa/mio-qol-mod) 的个人构建，当前版本 **v1.3.30**。原作者是 fiufa，上游功能与实现见其仓库。
 
 ## 功能与按键
 -将所有护符效果改写为实际效果。以增强式闪避 / Enhanced Dodge为例：
@@ -21,6 +15,10 @@
 游戏内数字按键效果
 - `Ctrl+0` ：将所有护符槽位消耗变为原本的1/5，默认常驻开启。
 - `Ctrl+1` ：切换「自我意识」血量面板常驻（不装备该护符也显示），默认开启。
+- `Ctrl+2` ：打开地图时刷新迷雾，把已探索区域立即提交到地图，默认开启。
+- `Ctrl+3` ：打开游戏原生传送图（落地已修，野外可用）。
+- `Ctrl+5` ：切换「分析仪」敌人血量常驻（不装备该护符也显示），默认开启。
+- `Ctrl+6` ：任意位置装卸护符，不再要求站在网络门，默认开启。
 - `0`：隐藏或显示右上角状态面板；
 - `1`：取消受伤判定。不扣血、不击退，也不播放受伤流程。会连平台复位判定一起跳过。如果角色在深渊或强制复位区持续下落，可直接长按 9 返回附近稳定点。此功能优先级高于“2：受到伤害归零。”
 - `2`：受到伤害归零。保留一般受击反馈，但把伤害改为 0，并阻止该次攻击成为终结伤害。
@@ -32,7 +30,7 @@
 - `8`：循环金钱倍率：`1x → 2x → 3x → 5x → 10x → 20x → 50x`。只改变战利品生成流程最终产生的母贝液滴数量，不改变消耗。
 - `9` ：长按约 1.5 秒：返回附近稳定点，**会扣除全部血量/护盾层**。它不是死亡回存档点；即使“取消受伤判定”开启也能正常生效。
 
-主键盘数字键和小键盘数字键都支持。面板直接绘制在游戏自己的 ImGui 帧中，不创建额外窗口；护符 `/5` 常驻效果不显示在面板里。
+主键盘数字键和小键盘数字键都支持。面板直接绘制在游戏自己的 ImGui 帧中，不创建额外窗口；所有开关（含 `Ctrl+` 组合）的当前状态都显示在面板里。
 
 所有开关、两个倍率和面板可见性都会保存到：
 
@@ -88,8 +86,10 @@ Mod 会核对 PE 时间戳、映像大小、Modding API 返回的 RVA、全局�
 
 ```text
 build/release-vendored/mio-qol.dll
-build/release-vendored/MIO-QoL-Installer-v1.3.1.exe
+build/release-vendored/MIO-QoL-Installer-v1.3.30.exe
 ```
+
+版本号只在 `CMakeLists.txt` 的 `project(... VERSION ...)` 一处维护，安装器文件名、文件属性里的版本和界面标题都由它生成。
 
 生成可发布文件和 SHA-256 清单：
 
@@ -129,7 +129,3 @@ MIO/
 ## 许可证
 
 本项目使用 MIT License。仅建议用于自己的单机游戏。
-
-Copyright (c) 2026 MIO QoL Mod contributors；原作为 fiufa 的
-[MIO QoL Mod](https://github.com/fiufa/mio-qol-mod)。转载或再分发时请保留本声明，
-并注明原作者 fiufa 与本修改版仓库地址。

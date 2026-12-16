@@ -20,6 +20,19 @@ namespace fs = std::filesystem;
 
 constexpr wchar_t kWindowClass[] = L"MioQolInstallerWindow";
 constexpr int kPath = 1001;
+
+// MIO_QOL_VERSION is the wide literal L"<major>.<minor>.<patch>" from CMake;
+// adjacent wide literals concatenate, so every user-visible version string is
+// derived from the single project() version.
+#define MIO_QOL_TITLE_ZH L"MIO QoL Mod " MIO_QOL_VERSION
+#define MIO_QOL_TITLE_EN L"MIO QoL Mod " MIO_QOL_VERSION
+#define MIO_QOL_INSTALLED_ZH                                              \
+    L"MIO QoL Mod " MIO_QOL_VERSION                                       \
+    L" 安装成功。\n\n面板和护符说明会使用当前语言设置。"
+#define MIO_QOL_INSTALLED_EN                                              \
+    L"MIO QoL Mod " MIO_QOL_VERSION                                       \
+    L" was installed.\n\nThe panel and charm descriptions use the "       \
+    L"selected language setting."
 constexpr int kBrowse = 1002;
 constexpr int kLanguage = 1003;
 constexpr int kInstall = 1004;
@@ -48,7 +61,7 @@ struct Texts {
 };
 
 constexpr Texts kZh{
-    L"MIO QoL Mod 安装器", L"MIO QoL Mod 1.3.1", L"语言", L"跟随系统",
+    L"MIO QoL Mod 安装器", MIO_QOL_TITLE_ZH, L"语言", L"跟随系统",
     L"MIO 游戏文件夹", L"浏览…", L"一键安装 / 更新", L"一键卸载",
     L"请选择包含 mio.exe 的游戏文件夹。",
     L"缺少 MIO Mod Loader 或 Modding API。",
@@ -65,7 +78,7 @@ constexpr Texts kZh{
 #endif
 
 constexpr Texts kEn{
-    L"MIO QoL Mod Installer", L"MIO QoL Mod 1.3.1", L"Language",
+    L"MIO QoL Mod Installer", MIO_QOL_TITLE_EN, L"Language",
     L"Follow system", L"MIO game folder", L"Browse…", L"Install / Update",
     L"Uninstall", L"Select the game folder containing mio.exe.",
     L"MIO Mod Loader or Modding API is missing.",
@@ -527,7 +540,7 @@ bool DownloadFile(const wchar_t* url, const fs::path& output,
             ? WINHTTP_ACCESS_TYPE_NAMED_PROXY
             : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     HINTERNET session = WinHttpOpen(
-        L"MIO-QoL-Installer/1.3.1", accessType,
+        "MIO-QoL-Installer/" MIO_QOL_VERSION_A, accessType,
         haveProxy && proxy.lpszProxy ? proxy.lpszProxy
                                     : WINHTTP_NO_PROXY_NAME,
         haveProxy && proxy.lpszProxyBypass ? proxy.lpszProxyBypass
@@ -985,9 +998,7 @@ void InstallMod() {
                     : L"Full version installed successfully.",
                 false);
 #else
-        Message(UseChinese()
-                    ? L"MIO QoL Mod 1.3.1 安装成功。\n\n面板和护符说明会使用当前语言设置。"
-                    : L"MIO QoL Mod 1.3.1 was installed.\n\nThe panel and charm descriptions use the selected language setting.",
+        Message(UseChinese() ? MIO_QOL_INSTALLED_ZH : MIO_QOL_INSTALLED_EN,
                 false);
 #endif
     }

@@ -12,7 +12,13 @@ $buildDirectory = Join-Path $sourceRoot 'build\release-vendored'
 $distribution = Join-Path $sourceRoot 'dist'
 New-Item -ItemType Directory -Force -Path $distribution | Out-Null
 
-$installerName = 'MIO-QoL-Installer-v1.3.1.exe'
+# Keep in sync with project(... VERSION ...) in CMakeLists.txt.
+$version = (Select-String -LiteralPath (Join-Path $sourceRoot 'CMakeLists.txt') `
+    -Pattern 'project\(MioQolMod VERSION ([0-9]+\.[0-9]+\.[0-9]+)').Matches.Groups[1].Value
+if (-not $version) {
+    throw 'Could not read the Mod version from CMakeLists.txt.'
+}
+$installerName = "MIO-QoL-Installer-v$version.exe"
 $installer = Join-Path $buildDirectory $installerName
 $dll = Join-Path $buildDirectory 'mio-qol.dll'
 foreach ($required in @($installer, $dll)) {
